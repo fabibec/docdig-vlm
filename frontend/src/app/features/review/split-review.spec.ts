@@ -61,6 +61,21 @@ describe('SplitReview', () => {
   const buttonByText = (text: string) =>
     [...el().querySelectorAll('button')].find((b) => b.textContent?.trim() === text);
   const saveButton = () => buttonByText(t('review.save'))!;
+  /** app-select-menu dropdowns: options (opens the menu) and picking one. */
+  function menuOptions(m: Element) {
+    const b = m.querySelector('button')!;
+    if (b.getAttribute('aria-expanded') !== 'true') {
+      b.click();
+      fixture.detectChanges();
+    }
+    return [...m.querySelectorAll<HTMLElement>('[role="option"]')];
+  }
+  function choose(m: Element, value: string | number) {
+    menuOptions(m)
+      .find((o) => o.dataset['value'] === String(value))!
+      .click();
+    fixture.detectChanges();
+  }
 
   const species = flag({
     id: 10,
@@ -250,11 +265,9 @@ describe('SplitReview', () => {
     type(cell(2, 'sex'), 'F');
     saveButton().click();
     fixture.detectChanges();
-    const select = el().querySelector<HTMLSelectElement>('select')!;
-    expect([...select.options].map((o) => o.textContent?.trim())).toEqual(['1 (2)', '2 (1)']);
-    select.value = '2';
-    select.dispatchEvent(new Event('change'));
-    fixture.detectChanges();
+    const select = el().querySelector('app-select-menu')!;
+    expect(menuOptions(select).map((o) => o.textContent?.trim())).toEqual(['1 (2)', '2 (1)']);
+    choose(select, 2);
     expect(split.page()).toBe(2);
     expect(el().textContent).not.toContain(t('review.saveAnyway'));
 

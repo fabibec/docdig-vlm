@@ -14,7 +14,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideCircleCheck } from '@ng-icons/lucide';
+import { lucideCircleCheck, lucideScreenShareOff } from '@ng-icons/lucide';
 import { concatMap, debounceTime, filter, type Observable, of } from 'rxjs';
 
 import { Api } from '../../core/api/api.service';
@@ -29,6 +29,8 @@ import { I18n, TPipe } from '../../core/i18n/i18n';
 import { Realtime } from '../../core/realtime/realtime.service';
 import { EmptyState } from '../../shared/ui/empty-state';
 import { type CellRef, PipelineViewer, type ViewerStep } from '../../shared/ui/pipeline-viewer';
+import { SecondScreen, SecondScreenSlot } from '../../shared/ui/second-screen';
+import { SelectMenu, type SelectOption } from '../../shared/ui/select-menu';
 import { flagText, type NoteDraft, RecordEditor, type ReviewRecord } from './record-editor';
 import { type PageDraft, SplitReview } from './split-review';
 
@@ -46,6 +48,23 @@ interface LastSave {
 
 const UNDO_MS = 10_000;
 
+const ONE_SCREEN = {
+  host: 'flex flex-col xl:min-h-0 xl:flex-1 xl:basis-0',
+  grid: 'md:grid-cols-[minmax(0,340px)_minmax(0,1fr)] xl:min-h-0 xl:flex-1 xl:grid-cols-[260px_340px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]',
+  wrap: 'flex flex-col gap-4 xl:contents',
+  records: 'xl:min-h-0',
+  list: 'max-h-[40vh] xl:max-h-none xl:min-h-0 xl:flex-1',
+  editor: 'xl:min-h-0 xl:overflow-y-auto',
+};
+const TWO_SCREENS = {
+  host: 'flex flex-col md:min-h-0 md:flex-1 md:basis-0',
+  grid: 'md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,280px)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,1fr)]',
+  wrap: 'contents',
+  records: 'md:min-h-0',
+  list: 'max-h-[40vh] md:max-h-none md:min-h-0 md:flex-1',
+  editor: 'md:min-h-0 md:overflow-y-auto',
+};
+
 /**
  * Review queue for `/review` (all), `/review/batch/:batchSlug` and `/review/file/:docSlug`.
  * Files come oldest first from the backend; within a file the flagged records are worked through in order.
@@ -53,11 +72,21 @@ const UNDO_MS = 10_000;
  */
 @Component({
   selector: 'app-review-page',
-  imports: [TPipe, RouterLink, NgIcon, EmptyState, PipelineViewer, RecordEditor, SplitReview],
-  providers: [provideIcons({ lucideCircleCheck })],
+  imports: [
+    TPipe,
+    RouterLink,
+    NgIcon,
+    EmptyState,
+    PipelineViewer,
+    RecordEditor,
+    SplitReview,
+    SecondScreenSlot,
+    SelectMenu,
+  ],
+  providers: [provideIcons({ lucideCircleCheck, lucideScreenShareOff })],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // xl: fill exactly the space below the top bar (no page scroll); every column scrolls on its own.
-  host: { class: 'flex flex-col xl:min-h-0 xl:flex-1 xl:basis-0' },
+  host: { '[class]': 'layout().host' },
   template: `
     @if (queue.hasValue()) {
       @let q = queue.value();
@@ -67,16 +96,14 @@ const UNDO_MS = 10_000;
           <a routerLink="/" class="btn-outline">{{ 'review.backHome' | t }}</a>
         </app-empty-state>
       } @else {
-        <div class="mb-4 flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2">
+        <!-- page header: moves to the second screen together with the viewer / recognised table -->
+        <div *appSecondScreen="'header'" class="mb-4 flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2">
           @if (q.scope !== 'doc') {
-            <label class="flex min-w-0 items-center gap-2 text-sm">
+            <div class="flex min-w-0 items-center gap-2 text-sm">
               <span class="text-muted-foreground">{{ 'review.file' | t }}</span>
-              <select class="input w-auto max-w-[24rem]" (change)="chosen.set($any($event.target).value)">
-                @for (d of q.docs; track d.slug) {
-                  <option [value]="d.slug" [selected]="d.slug === slug()">{{ d.filename }} ({{ d.open_flags }})</option>
-                }
-              </select>
-            </label>
+              <app-select-menu class="max-w-[24rem]" [options]="fileOptions()" [value]="slug()" (valueChange)="chosen.set($event)"
+                               [label]="'review.file' | t" />
+            </div>
           } @else if (detail.hasValue()) {
             <h1 class="truncate text-lg font-semibold">{{ detail.value().filename }}</h1>
           }
@@ -95,13 +122,22 @@ const UNDO_MS = 10_000;
                               (savePage)="savePage($event)" (skip)="skipPage()" />
           }
         } @else {
-          <div class="grid gap-4 md:grid-cols-[minmax(0,340px)_minmax(0,1fr)]
-                      xl:min-h-0 xl:flex-1 xl:grid-cols-[260px_340px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
-            <div class="flex min-w-0 flex-col gap-4 xl:contents">
+          @let two = screen.isOpen();
+          @let l = layout();
+          <div class="grid gap-4" [class]="l.grid">
+            <div class="min-w-0" [class]="l.wrap">
               <!-- flagged records -->
-              <section class="card flex flex-col p-3 xl:min-h-0">
-                <h2 class="mb-2 font-semibold">{{ 'review.records' | t }}</h2>
-                <div class="max-h-[40vh] overflow-y-auto overflow-x-hidden pr-2 xl:max-h-none xl:min-h-0 xl:flex-1">
+              <section class="card flex flex-col p-3" [class]="l.records">
+                <div class="mb-2 flex items-center gap-2">
+                  <h2 class="font-semibold">{{ 'review.records' | t }}</h2>
+                  @if (two) {
+                    <button type="button" class="btn-outline ml-auto px-2 py-1" (click)="screen.close()"
+                            [attr.aria-label]="'review.oneScreen' | t" [attr.title]="'review.oneScreen' | t">
+                      <ng-icon name="lucideScreenShareOff" size="1rem" />
+                    </button>
+                  }
+                </div>
+                <div class="overflow-y-auto overflow-x-hidden pr-2" [class]="l.list">
                   @for (g of byPage(); track g.page) {
                     <h3 class="sticky top-0 bg-card py-1 text-xs font-medium uppercase text-muted-foreground">
                       {{ 'review.page' | t: { n: g.page } }}
@@ -136,7 +172,7 @@ const UNDO_MS = 10_000;
               </section>
 
               <!-- editor -->
-              <section class="card p-4 xl:min-h-0 xl:overflow-y-auto">
+              <section class="card p-4" [class]="l.editor">
                 @if (selected(); as rec) {
                   <app-record-editor [record]="rec" [values]="editorValues()" [busy]="busy()" [error]="saveError()"
                                      [(noteColumn)]="noteColumn" [(noteOpen)]="noteOpen"
@@ -149,12 +185,13 @@ const UNDO_MS = 10_000;
             </div>
 
             <!-- viewer -->
-            <section class="card flex min-w-0 flex-col p-4 xl:min-h-0">
+            <section *appSecondScreen="'main'" class="card flex min-h-0 min-w-0 flex-1 flex-col p-4">
               @if (detail.hasValue()) {
                 <app-pipeline-viewer [slug]="slug()!" [pages]="detail.value().pages" [rows]="viewRows()" [interactive]="true"
-                                     [fill]="true"
+                                     [fill]="two ? 'always' : 'xl'"
                                      [selectedRow]="selected()?.page === page() ? selected()!.row : null"
                                      [flagged]="flaggedCells()" [(page)]="page" [(step)]="step"
+                                     [secondScreen]="screen.isOpen()" (toggleSecondScreen)="screen.toggle()"
                                      (cellClick)="pick($event)" (openSplit)="splitMode.set(true)" />
               }
             </section>
@@ -176,6 +213,10 @@ const UNDO_MS = 10_000;
         <button class="font-semibold underline underline-offset-2" [disabled]="busy()" (click)="undo()">{{ 'review.undo' | t }}</button>
       </div>
     }
+    @if (screen.blocked()) {
+      <button type="button" class="fixed bottom-4 right-4 z-40 rounded-lg bg-destructive px-4 py-2 text-left text-sm text-white shadow-lg"
+              (click)="screen.blocked.set(false)">{{ 'review.popupBlocked' | t }}</button>
+    }
     @if (actionError()) {
       <div class="fixed bottom-4 right-4 z-40 rounded-lg bg-destructive px-4 py-2 text-sm text-white shadow-lg">{{ 'review.actionFailed' | t }}</div>
     }
@@ -184,6 +225,8 @@ const UNDO_MS = 10_000;
 export class ReviewPage {
   private api = inject(Api);
   private i18n = inject(I18n);
+  /** Two-screen mode: page header + viewer (or the split view's table) live in a popup window. */
+  protected readonly screen = inject(SecondScreen);
 
   // route params (withComponentInputBinding)
   readonly batchSlug = input<string>();
@@ -201,6 +244,20 @@ export class ReviewPage {
     const docs = this.queue.value().docs;
     return docs.find((d) => d.slug === this.chosen())?.slug ?? docs[0]?.slug ?? null;
   });
+
+  /**
+   * Layout classes. One screen: fills the viewport from xl. Two screens: each window has less on it,
+   * so it fills the viewport from md (e.g. two windows side by side on one monitor).
+   */
+  protected readonly layout = computed(() => (this.screen.isOpen() ? TWO_SCREENS : ONE_SCREEN));
+
+  protected readonly fileOptions = computed<SelectOption<string>[]>(() =>
+    this.queue.hasValue()
+      ? this.queue
+          .value()
+          .docs.map((d) => ({ value: d.slug, label: `${d.filename} (${d.open_flags})` }))
+      : [],
+  );
 
   protected detail = httpResource<DocDetail>(() =>
     this.slug() ? this.api.docUrl(this.slug()!) : undefined,
@@ -315,7 +372,10 @@ export class ReviewPage {
       .subscribe(() => {
         if (!this.busy()) this.reloadDoc();
       });
-    inject(DestroyRef).onDestroy(() => clearTimeout(this.undoTimer));
+    inject(DestroyRef).onDestroy(() => {
+      clearTimeout(this.undoTimer);
+      this.screen.close();
+    });
   }
 
   protected select(r: ReviewRecord, column: ColumnKey | null = null): void {

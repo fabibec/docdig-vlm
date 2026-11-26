@@ -100,6 +100,10 @@ export const de = {
   'review.actionFailed': 'Aktion fehlgeschlagen.',
   'review.splitView': 'Split-Ansicht öffnen',
   'review.columnView': 'Spaltenansicht öffnen',
+  'review.secondScreen': 'Auf zweiten Bildschirm verschieben',
+  'review.oneScreen': 'Zurück zu einem Bildschirm',
+  'review.popupBlocked':
+    'Das Fenster für den zweiten Bildschirm wurde blockiert. Bitte Pop-ups für diese Seite erlauben.',
   'review.resolveCell': 'Als geprüft markieren',
   'review.unresolvedWarn':
     'Auf dieser Seite sind noch {n} unbestätigte Markierung(en) offen. Trotzdem speichern und alle als erledigt markieren?',

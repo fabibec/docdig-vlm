@@ -1,6 +1,8 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 
+import { installOverlayScrollbars, needsOverlayScrollbars } from './core/scrollbars';
 import { TopBar } from './layout/top-bar';
 
 @Component({
@@ -18,4 +20,9 @@ import { TopBar } from './layout/top-bar';
     </main>
   `,
 })
-export class App {}
+export class App {
+  constructor() {
+    if (needsOverlayScrollbars())
+      inject(DestroyRef).onDestroy(installOverlayScrollbars(inject(DOCUMENT)));
+  }
+}

@@ -115,9 +115,10 @@ describe('DocumentPage', () => {
 
   it('loads the rows of the page picked in the viewer', async () => {
     await load(detail());
-    const select = el().querySelector<HTMLSelectElement>('app-pipeline-viewer select')!;
-    select.value = '2';
-    select.dispatchEvent(new Event('change'));
+    const menu = el().querySelector('app-pipeline-viewer app-select-menu')!;
+    menu.querySelector('button')!.click();
+    fixture.detectChanges();
+    menu.querySelector<HTMLElement>('[role="option"][data-value="2"]')!.click();
     fixture.detectChanges();
     http.expectOne('/api/docs/d1/page/2/rows').flush(rows(2));
     await render();

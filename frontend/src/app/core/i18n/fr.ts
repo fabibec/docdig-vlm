@@ -101,6 +101,10 @@ export const fr: Dictionary = {
   'review.actionFailed': 'L’action a échoué.',
   'review.splitView': 'Ouvrir la vue partagée',
   'review.columnView': 'Ouvrir la vue en colonnes',
+  'review.secondScreen': 'Déplacer vers le second écran',
+  'review.oneScreen': 'Revenir à un seul écran',
+  'review.popupBlocked':
+    'La fenêtre du second écran a été bloquée. Veuillez autoriser les fenêtres pop-up pour ce site.',
   'review.resolveCell': 'Marquer comme vérifié',
   'review.unresolvedWarn':
     'Il reste {n} signalement(s) non confirmé(s) sur cette page. Enregistrer quand même et tout marquer comme résolu ?',

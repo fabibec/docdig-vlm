@@ -100,6 +100,10 @@ export const en: Dictionary = {
   'review.actionFailed': 'Action failed.',
   'review.splitView': 'Open split view',
   'review.columnView': 'Open column view',
+  'review.secondScreen': 'Move to second screen',
+  'review.oneScreen': 'Back to one screen',
+  'review.popupBlocked':
+    'The second-screen window was blocked. Please allow pop-ups for this site.',
   'review.resolveCell': 'Mark as resolved',
   'review.unresolvedWarn':
     'There are still {n} unresolved flag(s) on this page. Save anyway and mark all as resolved?',

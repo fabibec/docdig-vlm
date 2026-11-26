@@ -12,7 +12,13 @@ import {
   viewChild,
 } from '@angular/core';
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideCheck, lucideColumns, lucideTriangleAlert } from '@ng-icons/lucide';
+import {
+  lucideCheck,
+  lucideColumns,
+  lucideScreenShare,
+  lucideScreenShareOff,
+  lucideTriangleAlert,
+} from '@ng-icons/lucide';
 
 import { Api } from '../../core/api/api.service';
 import {
@@ -23,10 +29,28 @@ import {
   type PageRows,
 } from '../../core/api/api.types';
 import { I18n, TPipe } from '../../core/i18n/i18n';
+import { pageOptions } from '../../shared/ui/pipeline-viewer';
+import { SecondScreen, SecondScreenSlot } from '../../shared/ui/second-screen';
+import { SelectMenu } from '../../shared/ui/select-menu';
 import { flagText } from './record-editor';
 
 export type PageDraft = Record<number, Partial<Record<ColumnKey, string>>>;
 export type CellState = 'default' | 'yellow' | 'green' | 'blue';
+
+const SPLIT_ONE = {
+  host: 'flex flex-col xl:min-h-0 xl:flex-1',
+  grid: 'lg:grid-cols-2 xl:min-h-0 xl:flex-1 xl:grid-rows-[minmax(0,1fr)]',
+  pane: 'xl:min-h-0',
+  frame: 'xl:max-h-none xl:min-h-0',
+  table: 'max-h-[75vh] xl:max-h-none xl:min-h-0',
+};
+const SPLIT_TWO = {
+  host: 'flex flex-col md:min-h-0 md:flex-1',
+  grid: 'md:min-h-0 md:flex-1 md:grid-rows-[minmax(0,1fr)]',
+  pane: 'md:min-h-0',
+  frame: 'md:max-h-none md:min-h-0',
+  table: 'max-h-none min-h-0',
+};
 
 interface RectBox {
   x: number;
@@ -40,13 +64,22 @@ interface RectBox {
  * - Slim top bar: Save & next, Skip on the left; back-to-columns button (lucideColumns) and page selector on the right.
  * - Left pane: Cropped table image with SVG highlights (yellow = open flag, green = resolved flag, blue = user edited).
  * - Right pane: Editable rendered markdown table with hover tooltips on flagged cells and inline editing.
+ *   In two-screen mode it moves to the second screen and the image takes the full width.
  */
 @Component({
   selector: 'app-split-review',
-  imports: [TPipe, NgIcon],
-  providers: [provideIcons({ lucideColumns, lucideCheck, lucideTriangleAlert })],
+  imports: [TPipe, NgIcon, SecondScreenSlot, SelectMenu],
+  providers: [
+    provideIcons({
+      lucideColumns,
+      lucideCheck,
+      lucideTriangleAlert,
+      lucideScreenShare,
+      lucideScreenShareOff,
+    }),
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'flex flex-col xl:min-h-0 xl:flex-1' },
+  host: { '[class]': 'layout().host' },
   template: `
     <!-- Slim Top Bar -->
     <div class="card mb-3 flex shrink-0 flex-wrap items-center gap-2 px-3 py-1.5">
@@ -76,26 +109,29 @@ interface RectBox {
       }
 
       <div class="ml-auto flex items-center gap-2">
+        @let ssLabel = (screen.isOpen() ? 'review.oneScreen' : 'review.secondScreen') | t;
+        <button type="button" class="btn-outline px-2.5 py-1.5" (click)="screen.toggle()"
+                [attr.aria-label]="ssLabel" [attr.title]="ssLabel" [attr.aria-pressed]="screen.isOpen()">
+          <ng-icon [name]="screen.isOpen() ? 'lucideScreenShareOff' : 'lucideScreenShare'" size="1.1rem" />
+        </button>
         <button type="button" class="btn-outline px-2.5 py-1.5" (click)="closeSplit.emit()"
                 [attr.aria-label]="'review.columnView' | t" [attr.title]="'review.columnView' | t">
           <ng-icon name="lucideColumns" size="1.1rem" />
         </button>
-        <label class="flex items-center gap-2 text-sm text-muted-foreground">
+        <div class="flex items-center gap-2 text-sm text-muted-foreground">
           {{ 'viewer.page' | t }}
-          <select class="input w-auto py-1" [value]="page()" (change)="changePage(+$any($event.target).value)">
-            @for (p of pages(); track p.num) {
-              <option [value]="p.num" [selected]="p.num === page()">{{ p.num }}{{ p.open_flags ? ' (' + p.open_flags + ')' : '' }}</option>
-            }
-          </select>
-        </label>
+          <app-select-menu [options]="pageOptions()" [value]="page()" (valueChange)="changePage($event!)"
+                           [label]="'viewer.page' | t" align="end" />
+        </div>
       </div>
     </div>
 
     <!-- Split Panes -->
-    <div class="grid gap-4 lg:grid-cols-2 xl:min-h-0 xl:flex-1 xl:grid-rows-[minmax(0,1fr)]">
+    @let l = layout();
+    <div class="grid gap-4" [class]="l.grid">
       <!-- Left: Cropped table image -->
-      <section class="card flex min-w-0 flex-col p-3 xl:min-h-0">
-        <div #frame class="viewer-frame overscroll-contain xl:max-h-none xl:min-h-0">
+      <section class="card flex min-w-0 flex-col p-3" [class]="l.pane">
+        <div #frame class="viewer-frame overscroll-contain" [class]="l.frame">
           <!-- eslint-disable-next-line @angular-eslint/template/click-events-have-key-events, @angular-eslint/template/interactive-supports-focus -->
           <div class="relative cursor-crosshair" (click)="imageClick($event)">
             <img class="block w-full" [src]="api.artifactUrl(slug(), 'cropped', page())" alt="" />
@@ -125,9 +161,9 @@ interface RectBox {
       </section>
 
       <!-- Right: Interactive Rendered Markdown Table -->
-      <section class="card flex min-w-0 flex-col p-3 xl:min-h-0">
+      <section *appSecondScreen="'main'" class="card flex min-h-0 min-w-0 flex-1 flex-col p-3">
         @if (rows(); as r) {
-          <div #tableWrap class="max-h-[75vh] overflow-auto overscroll-contain rounded-md border border-border xl:max-h-none xl:min-h-0">
+          <div #tableWrap class="overflow-auto overscroll-contain rounded-md border border-border" [class]="l.table">
             <table class="w-full border-collapse text-sm">
               <thead class="sticky top-0 z-20 bg-muted">
                 <tr>
@@ -213,6 +249,7 @@ interface RectBox {
 export class SplitReview {
   protected api = inject(Api);
   private i18n = inject(I18n);
+  protected readonly screen = inject(SecondScreen);
 
   readonly slug = input.required<string>();
   readonly pages = input.required<PageInfo[]>();
@@ -227,6 +264,9 @@ export class SplitReview {
   skip = output<void>();
 
   protected columns = COLUMNS;
+  /** Like ReviewPage: two screens fill each window from md; the table on the second screen always fills it. */
+  protected readonly layout = computed(() => (this.screen.isOpen() ? SPLIT_TWO : SPLIT_ONE));
+  protected readonly pageOptions = computed(() => pageOptions(this.pages()));
   protected readonly draft = signal<PageDraft>({});
   /** Cells whose flags were explicitly confirmed/edited in the current session (`${row}:${col}`). */
   protected readonly resolvedKeys = signal<Set<string>>(new Set());

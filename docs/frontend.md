@@ -50,7 +50,7 @@ src/app/
     batches/                 batches-page, batch-card, upload-dialog
     review/                  review-page, record-editor, split-review
     document/                document-page
-  shared/ui/                 pipeline-viewer, paginator, status-badge, empty-state, file-size pipe, markdown
+  shared/ui/                 pipeline-viewer, second-screen, select-menu, paginator, status-badge, empty-state, file-size pipe, markdown
   shared/core, shared/utils  existing zard code (untouched)
 ```
 
@@ -136,10 +136,24 @@ Layout:
   - The clicked column is preselected for a new note.
   - You can correct values there or add a note.
 - **Split View toggle:** in `ReviewPage`, a button (`lucideSquareSplitHorizontal`) immediately to the left of the page selector switches the 3-column layout to `SplitReview` (`features/review/split-review.ts`):
-  - **Slim top bar** (below the persistent Review Header): *Save & next* and *Skip* on the left; back-to-columns button (`lucideColumns`) and the page selector on the right.
+  - **Slim top bar** (below the persistent Review Header): *Save & next* and *Skip* on the left; the two-screen button, the back-to-columns button (`lucideColumns`) and the page selector on the right.
   - **Left pane:** cropped table image with SVG highlights (amber = open flag, green = resolved flag, blue = user-edited cell).
   - **Right pane:** interactive rendered table with hover tooltips on flagged cells (showing the error/uncertainty message, confidence, clickable suggestion, and a resolve button) and inline editing. Resolved flags turn green; any other edited cells turn blue.
   - **Save & next** resolves and saves the whole page at once (showing a confirmation warning if any flags on the page have not been resolved yet).
+
+**Two-screen mode** (`shared/ui/second-screen.ts`):
+- A button (`lucideScreenShare`) next to the split-view button in the viewer, and next to the back-to-columns button in the split view, opens a second browser window. Press it again to go back to one screen.
+- **Column view:** the page header and the pipeline viewer move to the second window. Records and editor stay and fill the first window.
+- **Split view:** the page header and the recognised table move to the second window. The table image stays and takes the full width, together with the slim top bar.
+- Switching between column and split view keeps the two-screen mode.
+- In the column view, a button in the *Records* header (`lucideScreenShareOff`) brings everything back to the first window.
+- Closing or reloading the second window also brings everything back, and leaving the review page closes it.
+- The second window loads an empty same-origin page (a blob URL, not the initial `about:blank`, where Firefox does not open `<select>` dropdowns). The main window renders into it (`*appSecondScreen="'header' | 'main'"`), so both windows share the same state. Stylesheets, the `dark` class and `lang` are copied over.
+- If the browser supports the Window Management API (Chromium) and the user allows it, the window moves to the other monitor and fills it. Otherwise, drag it there.
+- If the browser blocks the popup, a notice asks the user to allow pop-ups.
+- In two-screen mode both windows fill their full height from `md` (768 px) on, so two half-screen windows side by side work too. With one screen the page fills the viewport only from `xl`.
+- The file and page pickers are `SelectMenu` (`shared/ui/select-menu.ts`), a small dropdown built from plain DOM. Firefox does not open a native `<select>` that was created in one window and moved into another ([bug 2041720](https://bugzilla.mozilla.org/show_bug.cgi?id=2041720)), and all elements on the second screen are created by the main window.
+- Scrollbars are thin, theme-coloured overlay scrollbars that float over the content and only show while scrolling, the same in every window. Firefox draws them itself (`scrollbar-width`/`scrollbar-color`). Chrome, Edge and Safari can't do overlay scrollbars in CSS (`overflow: overlay` is just `auto` since Chrome 114, and sizing `::-webkit-scrollbar` forces classic ones), so `core/scrollbars.ts` hides the native scrollbars there and draws its own thumb: shown while scrolling, near the scrollable edge, or while hovered; draggable; fades out 0.9 s after the last scroll.
 
 **Reviewer notes and undo:**
 - **Add note:** pick a column (or *Whole row*), write a comment, then *Add note*. This calls `POST /api/docs/{slug}/flags`.

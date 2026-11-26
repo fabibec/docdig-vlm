@@ -123,6 +123,60 @@
     @apply bg-background text-foreground;
   }
 
+  /* Thin, theme-coloured overlay scrollbars that float over the content, the same in every window.
+     Firefox: native thin overlay scrollbars via the standard properties.
+     Chromium/WebKit can't do overlay scrollbars in CSS, so `core/scrollbars.ts` hides the native ones
+     (`html.overlay-scrollbars`) and draws `.overlay-scrollbar-thumb` instead.
+     `scrollbar-width` is not inherited, hence `*`. */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in oklch, var(--muted-foreground) 55%, transparent) transparent;
+    }
+  }
+  html.overlay-scrollbars,
+  html.overlay-scrollbars * {
+    scrollbar-width: none;
+  }
+  /* Chromium < 121 has no scrollbar-width. */
+  html.overlay-scrollbars ::-webkit-scrollbar {
+    display: none;
+  }
+  .overlay-scrollbar-thumb {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 2147483647;
+    border-radius: 9999px;
+    background-clip: padding-box;
+    background-color: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 0.4s,
+      border-width 0.15s,
+      background-color 0.15s;
+  }
+  /* 10px hit area, drawn 6px wide; grows to the full 10px on hover or drag, like Firefox's. */
+  .overlay-scrollbar-thumb.y {
+    width: 10px;
+    border-inline: 2px solid transparent;
+  }
+  .overlay-scrollbar-thumb.x {
+    height: 10px;
+    border-block: 2px solid transparent;
+  }
+  .overlay-scrollbar-thumb.visible {
+    opacity: 1;
+    pointer-events: auto;
+    transition-duration: 0.1s;
+  }
+  .overlay-scrollbar-thumb:hover,
+  .overlay-scrollbar-thumb.active {
+    border-width: 0;
+    background-color: var(--muted-foreground);
+  }
+
   input[type="number"]::-webkit-inner-spin-button,
   input[type="number"]::-webkit-outer-spin-button {
     -webkit-appearance: none;

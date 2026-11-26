@@ -12,12 +12,19 @@ import {
   viewChild,
 } from '@angular/core';
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideCheck, lucideCopy, lucideSquareSplitHorizontal } from '@ng-icons/lucide';
+import {
+  lucideCheck,
+  lucideCopy,
+  lucideScreenShare,
+  lucideScreenShareOff,
+  lucideSquareSplitHorizontal,
+} from '@ng-icons/lucide';
 
 import { Api } from '../../core/api/api.service';
 import { COLUMNS, type ColumnKey, type PageInfo, type PageRows } from '../../core/api/api.types';
 import { I18n, TPipe } from '../../core/i18n/i18n';
 import { toMarkdown } from './markdown';
+import { SelectMenu, type SelectOption } from './select-menu';
 
 export type ViewerStep = 'raw' | 'cropped' | 'processed';
 export interface CellRef {
@@ -31,10 +38,18 @@ export interface CellRef {
  */
 @Component({
   selector: 'app-pipeline-viewer',
-  imports: [TPipe, NgIcon],
-  providers: [provideIcons({ lucideCopy, lucideCheck, lucideSquareSplitHorizontal })],
+  imports: [TPipe, NgIcon, SelectMenu],
+  providers: [
+    provideIcons({
+      lucideCopy,
+      lucideCheck,
+      lucideSquareSplitHorizontal,
+      lucideScreenShare,
+      lucideScreenShareOff,
+    }),
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[class]': "fill() ? 'flex flex-col xl:min-h-0 xl:flex-1' : 'block'" },
+  host: { '[class]': 'hostCls()' },
   template: `
     <div class="mb-3 flex shrink-0 flex-wrap items-center gap-2">
       <div class="inline-flex rounded-full border border-border bg-muted p-0.5">
@@ -47,20 +62,22 @@ export interface CellRef {
       @if (interactive() || pages().length > 1) {
         <div class="ml-auto flex items-center gap-2">
           @if (interactive()) {
+            @let ssLabel = (secondScreen() ? 'review.oneScreen' : 'review.secondScreen') | t;
+            <button type="button" class="btn-outline px-2.5 py-1.5" (click)="toggleSecondScreen.emit()"
+                    [attr.aria-label]="ssLabel" [attr.title]="ssLabel" [attr.aria-pressed]="secondScreen()">
+              <ng-icon [name]="secondScreen() ? 'lucideScreenShareOff' : 'lucideScreenShare'" size="1.1rem" />
+            </button>
             <button type="button" class="btn-outline px-2.5 py-1.5" (click)="openSplit.emit()"
                     [attr.aria-label]="'review.splitView' | t" [attr.title]="'review.splitView' | t">
               <ng-icon name="lucideSquareSplitHorizontal" size="1.1rem" />
             </button>
           }
           @if (pages().length > 1 || interactive()) {
-            <label class="flex items-center gap-2 text-sm text-muted-foreground">
+            <div class="flex items-center gap-2 text-sm text-muted-foreground">
               {{ 'viewer.page' | t }}
-              <select class="input w-auto py-1" [value]="page()" (change)="page.set(+$any($event.target).value)">
-                @for (p of pages(); track p.num) {
-                  <option [value]="p.num" [selected]="p.num === page()">{{ p.num }}{{ p.open_flags ? ' (' + p.open_flags + ')' : '' }}</option>
-                }
-              </select>
-            </label>
+              <app-select-menu [options]="pageOptions()" [value]="page()" (valueChange)="page.set($event!)"
+                               [label]="'viewer.page' | t" align="end" />
+            </div>
           }
         </div>
       }
@@ -157,13 +174,18 @@ export class PipelineViewer {
   readonly selectedRow = input<number | null>(null);
   readonly flagged = input<CellRef[]>([]);
   readonly page = model.required<number>();
+  protected readonly pageOptions = computed(() => pageOptions(this.pages()));
   readonly step = model<ViewerStep>('raw');
   /** Rows/cells can be clicked (review page). Emits for every row, flagged or not. */
   readonly interactive = input(false);
   /** xl: grow to the parent's height (parent must be a flex column) instead of capping frames at ~75vh. */
-  readonly fill = input(false);
+  /** Fill the parent's height: from xl on, always (e.g. on the second screen), or never. */
+  readonly fill = input<'xl' | 'always' | false>(false);
   cellClick = output<CellRef>();
+  /** Whether the viewer currently lives on the second screen (only changes the toggle's icon/label). */
+  readonly secondScreen = input(false);
   openSplit = output<void>();
+  toggleSecondScreen = output<void>();
 
   protected steps = [
     { id: 'raw', label: 'viewer.original' },
@@ -174,8 +196,19 @@ export class PipelineViewer {
   protected columns = COLUMNS;
   protected readonly mode = signal<'rendered' | 'markdown'>('rendered');
   protected readonly copied = signal(false);
+  protected readonly hostCls = computed(() =>
+    this.fill() === 'always'
+      ? 'flex min-h-0 flex-1 flex-col'
+      : this.fill() === 'xl'
+        ? 'flex flex-col xl:min-h-0 xl:flex-1'
+        : 'block',
+  );
   protected readonly fillCls = computed(() =>
-    this.fill() ? 'xl:max-h-none xl:min-h-0 xl:flex-1' : '',
+    this.fill() === 'always'
+      ? 'max-h-none min-h-0 flex-1'
+      : this.fill() === 'xl'
+        ? 'xl:max-h-none xl:min-h-0 xl:flex-1'
+        : '',
   );
   private readonly frame = viewChild<ElementRef<HTMLElement>>('frame');
 
@@ -258,4 +291,12 @@ export class PipelineViewer {
     this.copied.set(true);
     setTimeout(() => this.copied.set(false), 1500);
   }
+}
+
+/** Page picker entries: "3" or "3 (2)" when the page has open flags. */
+export function pageOptions(pages: PageInfo[]): SelectOption<number>[] {
+  return pages.map((p) => ({
+    value: p.num,
+    label: p.open_flags ? `${p.num} (${p.open_flags})` : `${p.num}`,
+  }));
 }

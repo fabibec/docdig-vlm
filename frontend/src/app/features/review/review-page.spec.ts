@@ -232,10 +232,27 @@ describe('ReviewPage', () => {
       .trim();
   /** The file picker in the header (the viewer has its own page select). */
   const fileSelect = () =>
-    [...el().querySelectorAll('label')]
-      .find((l) => l.querySelector('span')?.textContent?.trim() === t('review.file'))
-      ?.querySelector('select') ?? null;
-  const fileOptions = () => [...fileSelect()!.options];
+    el()
+      .querySelector(`button[role="combobox"][aria-label="${t('review.file')}"]`)
+      ?.closest('app-select-menu') ?? null;
+  const fileOptions = () => menuOptions(fileSelect()!);
+  const pageSelect = (root: ParentNode) => root.querySelector('app-select-menu')!;
+  /** app-select-menu dropdowns: current value, options (opens the menu) and picking one. */
+  const menuValue = (m: Element) => m.getAttribute('data-value');
+  function menuOptions(m: Element) {
+    const b = m.querySelector('button')!;
+    if (b.getAttribute('aria-expanded') !== 'true') {
+      b.click();
+      fixture.detectChanges();
+    }
+    return [...m.querySelectorAll<HTMLElement>('[role="option"]')];
+  }
+  function choose(m: Element, value: string | number) {
+    menuOptions(m)
+      .find((o) => o.dataset['value'] === String(value))!
+      .click();
+    fixture.detectChanges();
+  }
   const field = (c: ColumnKey) => editor().querySelector<HTMLInputElement>(`#field-${c}`)!;
 
   /** Answers every pending request (and the requests they trigger) until the page is idle. */
@@ -360,9 +377,7 @@ describe('ReviewPage', () => {
 
     it('switches the file with the selector', async () => {
       await start();
-      const select = fileSelect()!;
-      select.value = 'd2';
-      select.dispatchEvent(new Event('change'));
+      choose(fileSelect()!, 'd2');
       await settle();
       expect(editorHeading()).toBe(`${t('review.page', { n: 1 })} · ${t('review.row', { n: 3 })}`);
     });
@@ -486,7 +501,7 @@ describe('ReviewPage', () => {
         '/api/docs/d1/page/1/rows/5/resolve',
         '/api/docs/d1/page/2/rows/1/resolve',
       ]);
-      expect(fileOptions().map((o) => o.value)).toEqual(['d2']);
+      expect(fileOptions().map((o) => o.dataset['value'])).toEqual(['d2']);
       expect(editorHeading()).toBe(`${t('review.page', { n: 1 })} · ${t('review.row', { n: 3 })}`);
       expect(text()).toContain(`1 ${t('review.fileLeftOne')}`);
     });
@@ -693,7 +708,7 @@ describe('ReviewPage', () => {
       ]);
       expect(text()).toContain(t('review.pageSaved', { n: 1 }));
       // moves on to the next page with open flags
-      expect(split.querySelector<HTMLSelectElement>('select')!.value).toBe('2');
+      expect(menuValue(pageSelect(split))).toBe('2');
     });
 
     it('Undo after a page save restores the edited rows and reopens the flags', async () => {
@@ -723,19 +738,18 @@ describe('ReviewPage', () => {
       const split = await openSplit();
       buttonByText(t('review.skip'), split)!.click();
       await settle();
-      expect(split.querySelector<HTMLSelectElement>('select')!.value).toBe('2');
+      expect(menuValue(pageSelect(split))).toBe('2');
 
       buttonByText(t('review.skip'), split)!.click();
       await settle();
       expect(server.writes).toEqual([]);
       // page 1 of d1 still has open flags, so skipping wraps to it before switching files
-      expect(split.querySelector<HTMLSelectElement>('select')!.value).toBe('1');
+      expect(menuValue(pageSelect(split))).toBe('1');
     });
 
     it('Skip on the only flagged page of a file moves on to the next file', async () => {
       await start();
-      fileSelect()!.value = 'd2';
-      fileSelect()!.dispatchEvent(new Event('change'));
+      choose(fileSelect()!, 'd2');
       await settle();
       const split = await openSplit();
       expect(split.querySelector('img')!.getAttribute('src')).toBe(
@@ -744,11 +758,139 @@ describe('ReviewPage', () => {
 
       buttonByText(t('review.skip'), split)!.click();
       await settle();
-      expect(fileSelect()!.value).toBe('d1');
+      expect(menuValue(fileSelect()!)).toBe('d1');
       expect(el().querySelector('app-split-review img')!.getAttribute('src')).toBe(
         '/api/docs/d1/artifacts/cropped/page/1',
       );
       expect(server.writes).toEqual([]);
+    });
+  });
+
+  describe('second screen', () => {
+    let popup: Document;
+    let popupClose: ReturnType<typeof vi.fn>;
+    const label = (key: Parameters<I18n['t']>[0]) => `button[aria-label="${t(key)}"]`;
+
+    beforeEach(() => {
+      popup = document.implementation.createHTMLDocument('');
+      let onHide = () => {};
+      popupClose = vi.fn(() => onHide());
+      Object.assign(URL, { createObjectURL: () => 'blob:popup', revokeObjectURL: () => {} });
+      vi.spyOn(window, 'open').mockReturnValue({
+        document: popup,
+        location: { href: 'blob:popup' },
+        closed: false,
+        addEventListener: (_: string, l: () => void) => {
+          onHide = l;
+        },
+        close: popupClose,
+      } as unknown as Window);
+    });
+
+    async function click(root: ParentNode, selector: string) {
+      root.querySelector<HTMLButtonElement>(selector)!.click();
+      await settle();
+    }
+
+    it('moves the header and the viewer to the second screen; records and editor stay', async () => {
+      await start();
+      await click(el(), label('review.secondScreen'));
+
+      expect(el().querySelector('app-pipeline-viewer')).toBeNull();
+      expect(fileSelect()).toBeNull();
+      expect(el().querySelector('app-record-editor')).toBeTruthy();
+      expect(popup.querySelector('app-pipeline-viewer')).toBeTruthy();
+      expect(popup.body.textContent).toContain('scan1.pdf (4)');
+      expect(popup.body.textContent).toContain(t('review.flagsLeft'));
+    });
+
+    it('the viewer on the second screen follows the selection and opens clicked rows', async () => {
+      await start();
+      await click(el(), label('review.secondScreen'));
+      recordButton(1).click(); // page 2
+      await settle();
+      expect(menuValue(pageSelect(popup.querySelector('app-pipeline-viewer')!))).toBe('2');
+
+      buttonByText(t('viewer.result'), popup)!.click();
+      fixture.detectChanges();
+      popup.querySelectorAll('tbody tr td')[1].dispatchEvent(new MouseEvent('click'));
+      await settle();
+      expect(editorHeading()).toBe(`${t('review.page', { n: 2 })} · ${t('review.row', { n: 1 })}`);
+    });
+
+    it('switching to the split view moves only the recognised table to the second screen', async () => {
+      await start();
+      await click(el(), label('review.secondScreen'));
+      await click(popup, label('review.splitView'));
+
+      const split = el().querySelector('app-split-review')!;
+      expect(split.querySelector('img')).toBeTruthy();
+      expect(split.querySelector('#split-cell-2-species')).toBeNull();
+      expect(popup.querySelector('#split-cell-2-species')).toBeTruthy();
+      expect(popup.body.textContent).toContain(t('review.flagsLeft'));
+      expect(popup.querySelector('app-pipeline-viewer')).toBeNull();
+
+      // Edits on the second screen are saved from the main screen.
+      type(popup.querySelector<HTMLInputElement>('#split-cell-3-ring_no')!, 'AB1');
+      buttonByText(t('review.save'), split)!.click();
+      fixture.detectChanges();
+      buttonByText(t('review.saveAnyway'), split)!.click();
+      await settle();
+      expect(server.writes[0].body).toEqual({ rows: { 3: { ring_no: 'AB1' } } });
+    });
+
+    it('the split view has its own toggle and back to columns keeps two screens', async () => {
+      await start();
+      await click(el(), label('review.splitView'));
+      await click(el().querySelector('app-split-review')!, label('review.secondScreen'));
+      expect(popup.querySelector('#split-cell-2-species')).toBeTruthy();
+
+      await click(el(), label('review.columnView'));
+      expect(popup.querySelector('app-pipeline-viewer')).toBeTruthy();
+      expect(popup.querySelector('#split-cell-2-species')).toBeNull();
+    });
+
+    it('fills both windows from md on, so half-screen windows side by side use their full height', async () => {
+      await start();
+      expect(el().className).toContain('xl:flex-1');
+      await click(el(), label('review.secondScreen'));
+      expect(el().className).toContain('md:flex-1');
+      expect(recordsSection().querySelector('.overflow-y-auto')!.className).toContain(
+        'md:max-h-none',
+      );
+      expect(popup.querySelector('app-pipeline-viewer')!.classList).toContain('flex-1');
+
+      await click(popup, label('review.splitView'));
+      expect(el().querySelector('app-split-review')!.className).toContain('md:flex-1');
+      expect(
+        popup.querySelector('#split-cell-2-species')!.closest('.overflow-auto')!.className,
+      ).toContain('max-h-none');
+    });
+
+    it('back to one screen brings everything back', async () => {
+      await start();
+      await click(el(), label('review.secondScreen'));
+      await click(recordsSection(), label('review.oneScreen'));
+
+      expect(popupClose).toHaveBeenCalledOnce();
+      expect(el().querySelector('app-pipeline-viewer')).toBeTruthy();
+      expect(fileSelect()).toBeTruthy();
+      expect(popup.querySelector('app-pipeline-viewer')).toBeNull();
+    });
+
+    it('shows a notice when the popup is blocked', async () => {
+      vi.mocked(window.open).mockReturnValue(null);
+      await start();
+      await click(el(), label('review.secondScreen'));
+      expect(text()).toContain(t('review.popupBlocked'));
+      expect(el().querySelector('app-pipeline-viewer')).toBeTruthy();
+    });
+
+    it('closes the second screen when leaving the page', async () => {
+      await start();
+      await click(el(), label('review.secondScreen'));
+      fixture.destroy();
+      expect(popupClose).toHaveBeenCalledOnce();
     });
   });
 
