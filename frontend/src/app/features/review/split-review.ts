@@ -187,7 +187,7 @@ interface RectBox {
                         <div class="inline-grid w-full items-center">
                           <span class="invisible col-start-1 row-start-1 whitespace-pre px-2 py-1.5 text-sm" aria-hidden="true">{{ val || ' ' }}&#8203;</span>
                           <input [id]="'split-cell-' + row.idx + '-' + c"
-                                 class="col-start-1 row-start-1 w-full min-w-0 bg-transparent px-2 py-1.5 text-sm outline-none focus:bg-background/80 focus:ring-2 focus:ring-primary"
+                                 class="col-start-1 row-start-1 w-full min-w-0 bg-transparent px-2 py-1.5 text-sm outline-none focus:bg-primary/5 focus:ring-2 focus:ring-inset focus:ring-ring"
                                  [value]="val"
                                  [attr.aria-label]="('col.' + c | t) + ' #' + row.idx"
                                  (focus)="onCellFocus(row.idx)"
