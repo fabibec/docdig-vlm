@@ -9,6 +9,6 @@ Rules:
 - Sex column: NEVER output the symbols ♂, ♀ or ×. Always convert ♂ -> m, ♀ -> f, × -> X, keeping brackets and order (e.g. "(♀)" -> "(f)", "♂♀" -> "mf"). Output only m, f, X, brackets, or "".
 - Afternoon hours may be written in 12-hour form: if an hour is smaller than the time above on the same date and adding 12 gives a valid later time, add 12 (after "13", "3" means 15:00). See the time field description.
 - Ignore crossed-out text.
-- Every printed data row must appear in `rows`, in the same order, even if it is empty.
+- Every printed data row must appear in `rows`, in the same order, even if it is empty. `row_number` is the printed row's position (1-50), not a count of written rows: a page often starts with empty rows (the list continues from another sheet), and these stay empty rows 1, 2, ... before the first written one. Never fill empty rows at the end with ring numbers that are not written there.
 - Any cell you cannot read with confidence: add an uncertainty. Also report unclear handwriting, smudges, crossed-out values and cut-off rows.
 - Set page_confidence low if many cells are unclear.

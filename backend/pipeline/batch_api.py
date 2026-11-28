@@ -330,7 +330,7 @@ def store_line(extractor: BatchExtractor, task: PipelineTask, line: LineResult, 
         result = extractor.parse_response(line.body, f"{page_stem(line.custom_id.page)}.jpg", batch_api=True, ctx=ctx)
     except (LlmRefusal, LlmInvalidOutput) as e:
         return str(e)
-    finalize_page(task.step_dir("processed"), line.custom_id.page, result)
+    finalize_page(task.step_dir("processed"), line.custom_id.page, result, cropped_dir=task.step_dir("cropped"))
     return None
 
 

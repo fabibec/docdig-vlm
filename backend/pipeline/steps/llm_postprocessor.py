@@ -4,6 +4,9 @@ Rules (each is also asked for in the LLM schema, this catches what the LLM misse
 - ``ditto``: ditto marks (``ll``, ``"``, ``u``, ``〃``, ``dito`` …) in the species and age columns are replaced by
   the nearest value above in the same column.
 - ``age``: old age codes are converted, ``dj`` -> ``Fd`` and ``ad`` -> ``Fnd`` (any case, trailing dots ignored).
+- ``rows``: the LLM rows are moved to the printed rows that hold handwriting (it sometimes skips empty rows at the
+  top of a form and makes up ring numbers at the end). Needs ``cropped/pNNN.jpg`` + ``.geom.json``; see
+  ``row_alignment``.
 - ``carryover``: the LLM carries date and time down into every row. In rows without a bird measured (e.g.
   "Ring verloren" or empty rows) a date/time equal to the value above is cleared again.
 
@@ -19,6 +22,7 @@ from typing import ClassVar
 
 from backend.pipeline.models.llm_responses import CellFix, ExtractionResult, TableRow
 from backend.pipeline.models.pipeline_parts import PipelineStep, PipelineTask, page_stem
+from backend.pipeline.row_alignment import align_rows, load_row_ink
 from backend.pipeline.steps.llm_extractor import write_result
 
 log = logging.getLogger(__name__)
@@ -133,26 +137,33 @@ def postprocess_rows(rows: list[dict[str, str]]) -> list[tuple[int, str, str, st
     )
 
 
-def postprocess_result(result: ExtractionResult) -> list[tuple[int, str, str, str, str]]:
-    """Apply ``postprocess_rows`` to ``result`` in place and record every change in ``result.postprocessed``.
+def postprocess_result(result: ExtractionResult, ink: list[bool] | None = None) -> list[CellFix]:
+    """Apply the rules to ``result`` in place and record every change in ``result.postprocessed``.
 
-    Works on any ``ExtractionResult``, whether it came from a realtime call or a Batch API output line.
-    Returns the fixes (empty if nothing changed).
+    ``ink`` (one bool per printed row, ``row_alignment.row_ink``) enables the ``rows`` rule; it runs first so the
+    other rules see the final row order. Works on any ``ExtractionResult``, whether it came from a realtime call
+    or a Batch API output line. Returns the new fixes (empty if nothing changed).
     """
+    fixes = align_rows(result, ink) if ink else []
     rows = [r.model_dump() for r in result.table.rows]
-    fixes = postprocess_rows(rows)
-    if fixes:
+    cell_fixes = postprocess_rows(rows)
+    if cell_fixes:
         result.table.rows = [TableRow.model_validate(r) for r in rows]
-        result.postprocessed += [
+        fixes += [
             CellFix(row_number=rows[i]["row_number"], column=col, original=orig, value=value, rule=rule)
-            for i, col, orig, value, rule in fixes
+            for i, col, orig, value, rule in cell_fixes
         ]
+    result.postprocessed += fixes
     return fixes
 
 
-def finalize_page(out_dir: Path, num: int, result: ExtractionResult) -> int:
-    """Post-process ``result`` and write ``processed/pNNN.{json,md,csv}``. Returns the number of changed cells."""
-    fixes = postprocess_result(result)
+def finalize_page(out_dir: Path, num: int, result: ExtractionResult, cropped_dir: Path | None = None) -> int:
+    """Post-process ``result`` and write ``processed/pNNN.{json,md,csv}``. Returns the number of changed cells.
+
+    ``cropped_dir`` holds the page's crop and geometry for the ``rows`` rule; without it the rule is skipped.
+    """
+    ink = load_row_ink(cropped_dir, num) if cropped_dir is not None else None
+    fixes = postprocess_result(result, ink)
     out_dir.mkdir(parents=True, exist_ok=True)
     write_result(out_dir, num, result)
     return len(fixes)
@@ -171,18 +182,19 @@ class LlmPostprocessor(PipelineStep):
             path = out_dir / f"{page_stem(num)}.json"
             result = ExtractionResult.model_validate_json(path.read_text(encoding="utf-8"))
 
-            fixes = postprocess_result(result)
+            fixes = postprocess_result(result, load_row_ink(task.step_dir("cropped"), num))
             if not fixes:
                 log.debug("No post-processing needed for page %d", num, extra=ctx)
                 continue
             write_result(out_dir, num, result)
             log.info(
-                "Post-processed %d cell(s) on page %d of %s (%d ditto, %d age, %d carry-over)",
+                "Post-processed %d cell(s) on page %d of %s (%d rows moved, %d ditto, %d age, %d carry-over)",
                 len(fixes),
                 num,
                 task.input_pdf.name,
-                sum(f[4] == "ditto" for f in fixes),
-                sum(f[4] == "age" for f in fixes),
-                sum(f[4] == "carryover" for f in fixes),
+                sum(f.rule == "rows" and f.column == "row_number" for f in fixes),
+                sum(f.rule == "ditto" for f in fixes),
+                sum(f.rule == "age" for f in fixes),
+                sum(f.rule == "carryover" for f in fixes),
                 extra={**ctx, "fixes": len(fixes)},
             )

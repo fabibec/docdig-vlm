@@ -10,7 +10,7 @@ Standalone, no web dependencies. `build_pipeline()` in `__init__.py` assembles t
 | `cropped` | `TableExtractor` | `raw/` | `cropped/pNNN.jpg`, `cropped/pNNN.geom.json`, `cropped/outlines/`, optional `cropped/grid/` |
 | `cropped` | `TableOrientationDetector` | `raw/`, `cropped/pNNN.geom.json` | rotates `raw/pNNN.jpg` upright and re-runs the table extraction (see below) |
 | `processed` | `LlmExtractor` | `cropped/` | `processed/pNNN.json` (`ExtractionResult`, incl. `estimated_cost`), `processed/pNNN.md`, `processed/pNNN.csv` |
-| `processed` | `LlmPostprocessor` | `processed/pNNN.json` | rewrites the three `processed/` files with ditto marks resolved (see below) |
+| `processed` | `LlmPostprocessor` | `processed/pNNN.json` | rewrites the three `processed/` files with rows aligned and ditto marks resolved (see below) |
 | `ocr` (optional) | `OcrExtractor` | `cropped/` | `ocr/pNNN.md`. Ovis OCR via a local `llama-server` (`lib/`, models in `models/`). |
 | `tesseract` (optional) | `TesseractExtractor` | `cropped/` | `tesseract/pNNN.md`. Experimental cell-by-cell OCR for the newer 74-box form. |
 
@@ -75,6 +75,14 @@ includes it):
   ever see upright pages.
 
 **Post-processing** (`LlmPostprocessor`, step name `processed`, runs right after the LLM):
+- Row alignment (`row_alignment.py`, runs first). A form can start with empty rows, and the LLM sometimes
+  skips them: the first written row becomes row 1 and the end is padded with made-up ring numbers. The step
+  finds the rows with handwriting on the cropped image (ink in the cells, away from the grid lines; the
+  printed digit in the ring column is ignored). It then shifts the LLM rows as one block so they line up.
+  It only shifts when that matches at least 3 more rows and 90% of all rows, and never drops a row with
+  bird data. Uncertainties move with their rows. Pages of another layout (not 12 column lines) or without a
+  crop are skipped. Moved rows are recorded with rule `rows` (column `row_number`), dropped ring numbers
+  with column `ring_no`.
 - Ditto marks in the species and age columns that the LLM copied instead of resolving (`ll`, `II`, `"`, `u`,
   `〃`, `dito`, `do.` …) are replaced by the nearest value above in the same column. `1` and `11` count only
   in species (age codes can be digits). Other columns are left alone: there the marks can be real values

@@ -52,7 +52,7 @@ uv run python -m backend.pipeline run data/input/scan.pdf --steps cropped,tesser
 |---|---|
 | `raw` | page images `raw/pNNN.jpg` |
 | `cropped` | table crop `cropped/pNNN.jpg` + geometry `pNNN.geom.json`; sideways/upside-down pages are rotated upright first |
-| `processed` | LLM result `processed/pNNN.json`, `.md` and `.csv`; then species/age ditto marks (`ll`, `"`) resolved age `dj`/`ad` → `Fd`/`Fnd`, date/time cleared in rows without a bird |
+| `processed` | LLM result `processed/pNNN.json`, `.md` and `.csv`; then rows aligned with the handwritten rows of the scan, species/age ditto marks (`ll`, `"`) resolved age `dj`/`ad` → `Fd`/`Fnd`, date/time cleared in rows without a bird |
 | `ocr` / `tesseract` | optional local OCR experiments (replace `processed`) |
 
 Each step reads the previous step's output from disk. `--draw-rows` writes `cropped/grid/pNNN.jpg`.
