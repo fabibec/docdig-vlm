@@ -31,6 +31,8 @@ variables:
 
 test:backend:
   stage: test
+  # Debian on purpose: scikit-learn (dev group, benchmark) has no musllinux wheel. The musl image itself is
+  # checked by the build + health-check jobs.
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
   timeout: 30m
   variables:
@@ -43,10 +45,13 @@ test:backend:
     key:
       files:
         - uv.lock
+        - pyproject.toml  # the OpenCV build flags live here
     paths:
       - .cache/uv
   before_script:
-    - apt-get update && apt-get install -y --no-install-recommends poppler-utils
+    # Compilers for the OpenCV source build (pyproject.toml [tool.uv]); cached in .cache/uv afterwards.
+    # nasm = libjpeg-turbo SIMD (JPEG 2-5x faster).
+    - apt-get update && apt-get install -y --no-install-recommends poppler-utils g++ make cmake ninja-build nasm
   script:
     - uv sync --frozen --no-group ocr
     - uv run ruff check backend
@@ -68,7 +73,7 @@ test:backend:
 
 test:frontend:
   stage: test
-  image: node:26.13.0-trixie-slim  # same as Dockerfile; >= 26.12.1 for CVE-2026-111497
+  image: node:26.13.0-alpine3.24  # same as Dockerfile; >= 26.12.1 for CVE-2026-111497
   timeout: 30m
   variables:
     PNPM_VERSION: "12.15.0"  # keep in sync with "packageManager" in frontend/package.json

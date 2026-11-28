@@ -132,11 +132,20 @@ The `processed` step, `--batch-api` and the benchmark call a paid LLM API (`.env
 - `benchmark/results/` and `benchmark/cache/` are generated output; never edit by hand.
 - `data/state/`, `data/batches/`, `data/logs/` (local dev) and `data/docker/` (compose bind mount, incl.
   `logs/`) hold real state and are git-ignored. Do not delete them; stop the container before touching `data/docker/state/app.db`.
+- The Docker image (all stages) and CI `test:frontend` are Alpine (musl); CI `test:backend` stays on Debian because
+  scikit-learn (dev group) has no musllinux wheel. Runtime deps need musllinux wheels (or must build from source in
+  the `py` stage). Keep `LD_PRELOAD` of mimalloc in the image: musl's malloc halves OpenCV speed.
 - The Docker image installs only runtime deps (`uv sync --no-default-groups`): anything imported by the API at
   module level must be in `[project].dependencies`, not in the `ocr`/`dev` groups.
 - The frontend uses pnpm: the version in `frontend/package.json` (`packageManager`), the `Dockerfile` and
   `PNPM_VERSION` in `.gitlab-ci.yml` must match. New packages with install scripts go into `pnpm-workspace.yaml`
   (`allowBuilds`), otherwise `pnpm install` fails.
+- OpenCV is compiled from source by uv (`[tool.uv] no-binary-package` + `extra-build-variables` in
+  `pyproject.toml`): only core/imgproc/imgcodecs (+ geometry/features for the stub generator), JPEG/PNG. A new
+  `cv2` call from another module (video, dnn, calib, …) or another image format fails at runtime: extend
+  `BUILD_LIST`/codecs there, then `uv cache clean opencv-python-headless && uv sync` (a plain reinstall
+  reuses the stale CMake cache). Needs g++, cmake, ninja and nasm (else JPEG is 2-5x slower). uv's wheel cache
+  ignores system tools: after installing one, clean the cache too (in Docker: change the cache mount id).
 - `.dockerignore` excludes `docs`, `benchmark`, `*.md` and all of `data/` except `data/prompts`.
 - The frontend does not use Batch API mode yet: `api.types.ts` lacks `processing_mode` / `batch_jobs` (additive
   fields, the SPA ignores them) and the upload dialog always sends the default `realtime`.

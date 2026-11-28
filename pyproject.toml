@@ -49,6 +49,29 @@ ocr = [
 exclude-newer = "7 days"
 # Plain `uv sync` locally installs everything (as before); Docker uses `--no-default-groups`.
 default-groups = ["dev", "ocr"]
+# OpenCV is built from the PyPI sdist (hash-pinned in uv.lock) with only what we need: core, imgproc, imgcodecs
+# (+ features/geometry, only because the typing-stub generator hard-codes Feature2D), JPEG/PNG statically linked.
+# HarfBuzz is needed by cv2.putText in OpenCV 5 (`--draw-rows`). All 3rd-party libs are the bundled copies
+# (OPENCV_FORCE_3RDPARTY_BUILD), so system libs never leak in and every OS builds the same thing.
+# Speed: SIMD dispatch, pthreads parallel_for_ and IPP-ICV stay on. IPP costs ~26 MB and is downloaded at build
+# time; on an AMD laptop it gave no measurable gain, but the server may be Intel (IPP's home turf), so it stays.
+# uv caches the built wheel, so it compiles once per machine. Needs g++, cmake, ninja, nasm (see README "Setup").
+# After changing CMAKE_ARGS: `uv cache clean opencv-python-headless && uv sync` (uv reuses the old CMake cache otherwise).
+no-binary-package = ["opencv-python-headless"]
+
+[tool.uv.extra-build-variables]
+opencv-python-headless = { ENABLE_HEADLESS = "1", OPENCV_PYTHON_SKIP_GIT_COMMANDS = "1", CMAKE_ARGS = """\
+-DBUILD_LIST=core,imgproc,imgcodecs,geometry,features,python3 \
+-DOPENCV_FORCE_3RDPARTY_BUILD=ON -DBUILD_JPEG=ON -DBUILD_PNG=ON -DBUILD_ZLIB=ON -DBUILD_HARFBUZZ=ON \
+-DWITH_ZLIB_NG=OFF -DWITH_SPNG=OFF \
+-DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENJPEG=OFF -DWITH_JASPER=OFF -DWITH_OPENEXR=OFF -DBUILD_OPENEXR=OFF \
+-DWITH_AVIF=OFF -DWITH_JPEGXL=OFF -DWITH_IMGCODEC_GIF=OFF -DWITH_IMGCODEC_HDR=OFF -DWITH_IMGCODEC_SUNRASTER=OFF \
+-DWITH_IMGCODEC_PXM=OFF -DWITH_IMGCODEC_PFM=OFF -DWITH_GDAL=OFF -DWITH_GDCM=OFF \
+-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF -DWITH_1394=OFF -DWITH_OBSENSOR=OFF \
+-DWITH_IPP=ON -DWITH_LAPACK=OFF -DWITH_EIGEN=OFF -DWITH_OPENCL=OFF -DWITH_VA=OFF -DWITH_VA_INTEL=OFF \
+-DWITH_TBB=OFF -DWITH_OPENMP=OFF -DWITH_ITT=OFF -DWITH_PROTOBUF=OFF -DWITH_FLATBUFFERS=OFF -DWITH_VULKAN=OFF \
+-DWITH_HARFBUZZ=ON -DWITH_ITALICFONT=OFF -DWITH_UNIFONT=OFF \
+-DBUILD_JAVA=OFF -DBUILD_opencv_java=OFF -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF""" }
 
 [tool.ruff]
 target-version = "py312"

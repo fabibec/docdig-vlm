@@ -26,6 +26,14 @@ cp .env.example .env         # set LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_NAME
 cd frontend && pnpm install    # pnpm >= 12 (see "packageManager" in frontend/package.json)
 ```
 
+The first `uv sync` compiles a minimal OpenCV from source (a few minutes). It needs `g++`, `cmake`, `ninja`
+and `nasm` (Fedora: `dnf install gcc-c++ cmake ninja-build nasm`; Debian: `apt install g++ cmake ninja-build nasm`;
+Alpine: `apk add g++ make cmake samurai linux-headers nasm`).
+Without `nasm` the build still works, but JPEG decoding/encoding is 2-5x slower (no libjpeg-turbo SIMD). uv caches
+the wheel, so this happens only once per machine. The build flags live in `pyproject.toml`
+(`[tool.uv.extra-build-variables]`); after changing them run
+`uv cache clean opencv-python-headless && uv sync` (otherwise uv reuses the old CMake cache).
+
 The PDF → image step needs `poppler` (`pdftoppm`) on the system. The optional OCR steps additionally need
 a `llama-server` binary in `lib/` (Ovis OCR) or `tesseract` (cell-by-cell OCR).
 
@@ -124,7 +132,10 @@ against the fake OpenAI server in `tests/fake_openai.py`), `test_realtime.py`, `
 docker compose up --build        # http://localhost:8000, data in ./data/docker (bind mount)
 ```
 
-The image contains only the runtime dependencies (`uv sync --no-default-groups`: no OCR, no dev tools).
+The image contains only the runtime dependencies (`uv sync --no-default-groups`: no OCR, no dev tools), and the same
+minimal OpenCV build (core, imgproc, imgcodecs; JPEG/PNG only). The compiler lives only in the build stage.
+All stages are Alpine (musl). The runtime preloads mimalloc (`LD_PRELOAD`): with musl's own malloc, OpenCV and numpy
+are about 2x slower.
 Everything stateful lives in `/data`, which `compose.yaml` maps to `./data/docker`:
 
 ```
