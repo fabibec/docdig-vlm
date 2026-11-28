@@ -18,7 +18,7 @@ from typing import Any, Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from backend.pipeline.directories import DATA_DIR, PROJECT_ROOT
+from backend.pipeline.directories import DATA_DIR, ENV_FILE
 
 CONSOLE_FORMAT = "%(asctime)s %(levelname)s %(processName)s %(name)s: %(message)s"
 NOISY_LOGGERS = (
@@ -54,9 +54,7 @@ def parse_level(value: str | int) -> int:
 class LogSettings(BaseSettings):
     """Env vars with prefix ``LOG_`` (or the project ``.env``)."""
 
-    model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env", env_prefix="LOG_", extra="ignore", populate_by_name=True
-    )
+    model_config = SettingsConfigDict(env_file=ENV_FILE, env_prefix="LOG_", extra="ignore", populate_by_name=True)
 
     # Same env var as the web app's data dir, so the log lands next to its state (Docker: /data/logs).
     web_data_dir: Path | None = Field(default=None, validation_alias="WEB_DATA_DIR")

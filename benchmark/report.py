@@ -91,7 +91,8 @@ def load(dirs: list[Path], only: list[str] | None = None) -> list[Run]:
                         continue
                     run.pages.append(p["page"])
                     tokens_in, tokens_out = int(p["input_tokens"] or 0), int(p["output_tokens"] or 0)
-                    run.cost += page_cost(p["model"], float(p["cost"] or 0), tokens_in, tokens_out)
+                    batch_api = (p.get("batch_api") or "0") == "1"  # column missing in older results
+                    run.cost += page_cost(p["model"], float(p["cost"] or 0), tokens_in, tokens_out, batch_api)
                     run.tokens += tokens_in + tokens_out
             by_page: dict[tuple[str, str], list[ScoredCell]] = defaultdict(list)
             with open(folder / "cells.csv", encoding="utf-8", newline="") as f:

@@ -36,7 +36,7 @@ def ref_dir(tmp_path, monkeypatch):
     return d
 
 
-def write_pred(root, rows: list[dict], uncertainties=(), postprocessed=(), cost=0.02) -> None:
+def write_pred(root, rows: list[dict], uncertainties=(), postprocessed=(), cost=0.02, batch_api=False) -> None:
     out = root / "scan_x" / "processed"
     out.mkdir(parents=True, exist_ok=True)
     full = [dict.fromkeys(COLUMNS, "") | {"row_number": i} | r for i, r in enumerate(rows, 1)]
@@ -47,6 +47,7 @@ def write_pred(root, rows: list[dict], uncertainties=(), postprocessed=(), cost=
         "output_tokens": 50,
         "estimated_cost": cost,
         "postprocessed": list(postprocessed),
+        "batch_api": batch_api,
     }
     (out / "p001.json").write_text(json.dumps(meta), encoding="utf-8")
 
@@ -180,6 +181,49 @@ def test_manual_price_is_used_when_cost_is_zero(ref_dir, tmp_path, monkeypatch):
     assert runs["known"].cost == 0.5  # a recorded cost always wins
 
 
+def test_manual_price_gets_the_batch_discount(ref_dir, tmp_path, monkeypatch):
+    from benchmark import prices
+
+    monkeypatch.setitem(prices.PRICES, "fake/model", (1.0, 2.0))
+    write_pred(tmp_path / "rt", GOOD, cost=0.0)
+    write_pred(tmp_path / "batch", GOOD, cost=0.0, batch_api=True)
+    out = tmp_path / "res"
+    collect.run_benchmark(out, [STEM], [], [("rt", tmp_path / "rt"), ("batch", tmp_path / "batch")])
+
+    runs = {r.label: r for r in report.load([out])}
+    assert runs["batch"].cost == pytest.approx(runs["rt"].cost / 2)
+    with open(out / "external" / "batch" / "pages.csv", encoding="utf-8", newline="") as f:
+        assert [r["batch_api"] for r in csv.DictReader(f)] == ["1"]
+
+
+def test_run_model_with_batch_api_uses_one_submission(ref_dir, tmp_path, monkeypatch):
+    from backend.pipeline.settings import settings
+    from backend.pipeline.steps import LlmExtractor
+    from tests.fake_openai import FakeOpenAI
+
+    server = FakeOpenAI()
+    real_setup = LlmExtractor.setup
+
+    def setup(self):
+        real_setup(self)
+        self.client = server.client()
+
+    monkeypatch.setattr(LlmExtractor, "setup", setup)
+    monkeypatch.setattr(settings.batch, "poll_interval_seconds", 0.001)
+    shared = tmp_path / "crops" / "scan_x" / "cropped"
+    shared.mkdir(parents=True)
+    (shared / "p001.jpg").write_bytes(b"\xff\xd8")
+    monkeypatch.setattr(collect, "PDF_DIR", tmp_path)
+    (tmp_path / "scan_x.pdf").write_bytes(b"%PDF-1.4\n")
+
+    collect.run_model("openai/gpt-4o", "low", [STEM], tmp_path / "crops", tmp_path / "run", batch_api=True)
+
+    (bid,) = server.batches
+    assert [line["custom_id"] for line in server.input_lines(bid)] == ["cli:0:p001"]
+    meta = json.loads((tmp_path / "run" / "scan_x" / "processed" / "p001.json").read_text())
+    assert meta["batch_api"] is True
+
+
 def test_report_filter_and_hard_cells(results):
     runs = report.load([results], only=["bad"])
     assert [r.label for r in runs] == ["bad"]
@@ -225,7 +269,8 @@ def test_same_label_in_two_folders_is_kept_apart(results, tmp_path):
 
 
 def test_run_command_collects_models_into_a_temporary_folder(ref_dir, tmp_path):
-    def fake_run_model(model, effort, refs, shared_root, run_root):
+    def fake_run_model(model, effort, refs, shared_root, run_root, batch_api=False):
+        assert batch_api is False
         write_pred(run_root, GOOD)
 
     out = tmp_path / "res"

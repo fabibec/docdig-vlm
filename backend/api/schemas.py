@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-from backend.api.enums import ArtifactState, ColumnKey, DocStatus, FlagSource, Severity
+from backend.api.enums import ArtifactState, BatchJobStatus, ColumnKey, DocStatus, FlagSource, ProcessingMode, Severity
 
 
 class Paginated[T](BaseModel):
@@ -27,6 +27,18 @@ class StatusCounts(BaseModel):
     error: int = 0
 
 
+class BatchJobOut(BaseModel):
+    """One OpenAI Batch API job of a batch (a chunk of up to LLM_BATCH_MAX_BYTES / LLM_BATCH_MAX_REQUESTS pages)."""
+
+    status: BatchJobStatus
+    total_requests: int = Field(description="pages in this job")
+    completed_requests: int
+    failed_requests: int
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class BatchOut(BaseModel):
     slug: str
     name: str
@@ -34,6 +46,8 @@ class BatchOut(BaseModel):
     num_docs: int
     counts: StatusCounts
     open_flags: int
+    processing_mode: ProcessingMode = ProcessingMode.realtime
+    batch_jobs: list[BatchJobOut] = Field(default_factory=list, description="OpenAI Batch API jobs, oldest first")
 
 
 class DocOut(BaseModel):
@@ -45,6 +59,7 @@ class DocOut(BaseModel):
     open_flags: int
     error: str | None
     total_cost: float | None = None
+    processing_mode: ProcessingMode = ProcessingMode.realtime
     updated_at: datetime
 
 

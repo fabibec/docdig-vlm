@@ -153,7 +153,7 @@ class FakeCpuStep(PipelineStep):
     """Sync step: records the thread it ran on, reports progress, optionally writes the doc's artifacts."""
 
     def __init__(self, name: str, log: list, write: bool = False, error: Exception | None = None, delay=0.0):
-        self.name = name  # type: ignore[misc]
+        setattr(self, "name", name)  # noqa: B010  (`name` is a ClassVar on PipelineStep; fakes need several)
         self.log, self.write, self.error, self.delay = log, write, error, delay
         self.closed = False
 

@@ -105,6 +105,7 @@ uv run pytest tests/api              # only the API tests
 uv run pytest -m "not slow"          # skip tests marked slow
 uv run pytest --cov=backend --cov-report=term   # with coverage (pytest-cov, config in pyproject.toml)
 uv run ruff check backend            # config in pyproject.toml ([tool.ruff]); --fix applies safe fixes
+uvx ty check backend tests benchmark # type check (ty uses .venv, see [tool.ty.environment])
 cd frontend && pnpm test             # Angular unit tests (*.spec.ts)
 cd frontend && pnpm lint             # Biome lint + format check (biome.json); lint:fix applies fixes
 ```
@@ -114,7 +115,8 @@ and a temporary `WEB_DATA_DIR`, so the tests never touch `data/` or a real LLM. 
 run the FastAPI app with a fresh SQLite file and artifact folder per test (`api` fixture in
 `tests/api/conftest.py`). The processor is never started: `processor.enqueue` only records doc ids. Insert
 test data with the `factory` fixture (`tests/api/helpers.py`). Files are split by area: `test_batches.py`,
-`test_docs.py`, `test_review.py`, `test_flags.py`, `test_processing.py`, `test_realtime.py`, `test_db.py`.
+`test_docs.py`, `test_review.py`, `test_flags.py`, `test_processing.py`, `test_batch_jobs.py` (Batch API mode
+against the fake OpenAI server in `tests/fake_openai.py`), `test_realtime.py`, `test_db.py` (Alembic).
 
 ## Docker
 

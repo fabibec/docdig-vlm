@@ -17,6 +17,7 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 import backend.api.app as api_app
+import backend.api.batch_jobs as api_batch_jobs
 import backend.api.db as api_db
 import backend.api.processing as api_processing
 import backend.api.routes.realtime as api_realtime
@@ -63,6 +64,7 @@ def api(tmp_path, monkeypatch) -> Iterable[ApiEnv]:
     monkeypatch.setattr(api_db, "engine", engine)
     monkeypatch.setattr(api_db, "SessionLocal", session_maker)
     monkeypatch.setattr(api_processing, "SessionLocal", session_maker)
+    monkeypatch.setattr(api_batch_jobs, "SessionLocal", session_maker)
     monkeypatch.setattr(api_realtime, "SessionLocal", session_maker)
     monkeypatch.setattr(store, "root", batches_dir)
     monkeypatch.setattr(api_app, "init_db", init_db)

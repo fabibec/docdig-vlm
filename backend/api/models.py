@@ -7,7 +7,7 @@ from sqlalchemy import JSON, Column, UniqueConstraint
 from sqlalchemy.orm import QueryableAttribute
 from sqlmodel import Field, Relationship, SQLModel
 
-from backend.api.enums import ColumnKey, DocStatus, FlagSource, Severity
+from backend.api.enums import BatchJobStatus, ColumnKey, DocStatus, FlagSource, ProcessingMode, Severity
 
 
 def utcnow() -> datetime:
@@ -21,6 +21,9 @@ class Batch(SQLModel, table=True):
     owner: str | None = None  # username once auth exists
     created_at: datetime = Field(default_factory=utcnow)
     deleted_at: datetime | None = Field(default=None, nullable=True, index=True)
+    processing_mode: ProcessingMode = Field(
+        default=ProcessingMode.realtime, sa_column_kwargs={"server_default": ProcessingMode.realtime.value}
+    )
 
     docs: list["Doc"] = Relationship(back_populates="batch")
 
@@ -90,6 +93,29 @@ class Flag(SQLModel, table=True):
     suggestion: str | None = None
     confidence: float | None = None
     resolved: bool = Field(default=False, index=True)
+
+
+class OpenAIBatchJob(SQLModel, table=True):
+    """One OpenAI Batch API job (one JSONL chunk) of a DocDig batch. Survives restarts: the poller resumes
+    every job that is still active or whose results are not collected yet (``collected_at`` is null)."""
+
+    __tablename__ = "openai_batch_jobs"  # type: ignore[assignment]
+
+    openai_batch_id: str = Field(primary_key=True)
+    batch_id: int = Field(foreign_key="batch.id", index=True)
+    input_file_id: str
+    output_file_id: str | None = None
+    error_file_id: str | None = None
+    status: BatchJobStatus = Field(default=BatchJobStatus.validating, index=True)
+    total_requests: int = 0
+    completed_requests: int = 0
+    failed_requests: int = 0
+    custom_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))  # requests in this chunk
+    page_errors: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON))  # custom_id -> reason
+    error: str | None = None  # job-level failure (OpenAI's errors, expiry)
+    collected_at: datetime | None = Field(default=None, nullable=True, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 def pk(obj: Batch | Doc | Page | Row | Flag) -> int:

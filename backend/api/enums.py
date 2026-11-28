@@ -11,6 +11,33 @@ class DocStatus(StrEnum):
     error = "error"
 
 
+class ProcessingMode(StrEnum):
+    realtime = "realtime"  # one /v1/chat/completions call per page, right away
+    batch = "batch"  # raw + cropped right away, the LLM step via the OpenAI Batch API (50% price, <= 24 h)
+
+
+class BatchJobStatus(StrEnum):
+    """OpenAI batch job status (``Batch.status`` in the OpenAI API)."""
+
+    validating = "validating"
+    in_progress = "in_progress"
+    finalizing = "finalizing"
+    cancelling = "cancelling"
+    completed = "completed"
+    failed = "failed"
+    expired = "expired"
+    cancelled = "cancelled"
+
+    @property
+    def active(self) -> bool:
+        return self in (
+            BatchJobStatus.validating,
+            BatchJobStatus.in_progress,
+            BatchJobStatus.finalizing,
+            BatchJobStatus.cancelling,
+        )
+
+
 class ArtifactState(StrEnum):
     raw = "raw"
     cropped = "cropped"

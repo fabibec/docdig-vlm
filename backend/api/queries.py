@@ -9,9 +9,10 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from backend.api.enums import DocStatus
-from backend.api.models import Batch, Doc, Flag, pk, rel
+from backend.api.models import Batch, Doc, Flag, OpenAIBatchJob, pk, rel
 from backend.api.schemas import (
     BatchEvent,
+    BatchJobOut,
     BatchOut,
     DocEvent,
     DocOut,
@@ -38,7 +39,20 @@ def doc_out(doc: Doc) -> DocOut:
         open_flags=doc.open_flags,
         error=doc.error,
         total_cost=doc.total_cost,
+        processing_mode=doc.batch.processing_mode,
         updated_at=utc(doc.updated_at),
+    )
+
+
+def batch_job_out(job: OpenAIBatchJob) -> BatchJobOut:
+    return BatchJobOut(
+        status=job.status,
+        total_requests=job.total_requests,
+        completed_requests=job.completed_requests,
+        failed_requests=job.failed_requests,
+        error=job.error,
+        created_at=utc(job.created_at),
+        updated_at=utc(job.updated_at),
     )
 
 
@@ -55,6 +69,13 @@ async def batch_outs(session: AsyncSession, batches: list[Batch]) -> list[BatchO
     for batch_id, status, n, open_flags in rows:
         setattr(counts[batch_id], DocStatus(status).value, n)
         flags[batch_id] += open_flags or 0
+    jobs: dict[int, list[BatchJobOut]] = {i: [] for i in ids}
+    for job in await session.exec(
+        select(OpenAIBatchJob)
+        .where(col(OpenAIBatchJob.batch_id).in_(ids))
+        .order_by(col(OpenAIBatchJob.created_at), col(OpenAIBatchJob.openai_batch_id))
+    ):
+        jobs[job.batch_id].append(batch_job_out(job))
     return [
         BatchOut(
             slug=b.slug,
@@ -63,6 +84,8 @@ async def batch_outs(session: AsyncSession, batches: list[Batch]) -> list[BatchO
             num_docs=sum(counts[pk(b)].model_dump().values()),
             counts=counts[pk(b)],
             open_flags=flags[pk(b)],
+            processing_mode=b.processing_mode,
+            batch_jobs=jobs[pk(b)],
         )
         for b in batches
     ]

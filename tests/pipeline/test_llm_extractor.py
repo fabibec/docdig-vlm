@@ -3,7 +3,6 @@
 import asyncio
 import csv
 import json
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -14,7 +13,7 @@ from backend.pipeline.models.llm_responses import ExtractionResult, PageTable, T
 from backend.pipeline.models.pipeline_parts import collect_result, page_stem
 from backend.pipeline.models.results import PageGeometry
 from backend.pipeline.steps import LlmExtractor
-from backend.pipeline.steps.llm_extractor import LlmRefusal
+from backend.pipeline.steps.llm_extractor import LlmInvalidOutput, LlmRefusal
 from benchmark.scoring import COLUMNS as BENCH_COLUMNS
 
 # The CSV the benchmark reads: row_number + the benchmark columns, by name.
@@ -203,25 +202,38 @@ class FakeCompletions:
         self.completion = completion
         self.calls: list[dict] = []
 
-    async def parse(self, **kwargs):
+    async def create(self, **kwargs):
         self.calls.append(kwargs)
         return self.completion
 
 
-def completion(parsed=None, refusal=None, prompt_tokens=1000, completion_tokens=400, reasoning_tokens=100):
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(parsed=parsed, refusal=refusal))],
-        usage=SimpleNamespace(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning_tokens),
-        ),
-    )
+class FakeCompletion:
+    def __init__(self, body: dict):
+        self.body = body
+
+    def model_dump(self) -> dict:
+        return self.body
+
+
+def completion_body(parsed=None, refusal=None, prompt_tokens=1000, completion_tokens=400, finish="stop") -> dict:
+    return {
+        "choices": [
+            {
+                "finish_reason": finish,
+                "message": {"content": parsed.model_dump_json() if parsed else None, "refusal": refusal},
+            }
+        ],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
+    }
+
+
+def completion(parsed=None, refusal=None, prompt_tokens=1000, completion_tokens=400, finish="stop"):
+    return FakeCompletion(completion_body(parsed, refusal, prompt_tokens, completion_tokens, finish))
 
 
 def use_fake_client(extractor, monkeypatch, comp) -> FakeCompletions:
     fake = FakeCompletions(comp)
-    monkeypatch.setattr(extractor.client.beta.chat, "completions", fake)
+    monkeypatch.setattr(extractor.client.chat, "completions", fake)
     monkeypatch.setattr(extractor, "model", "openai/gpt-4o")
     monkeypatch.setattr(extractor, "provider_id", "openai")
     monkeypatch.setattr(extractor, "model_ref", "gpt-4o")
@@ -236,7 +248,9 @@ def test_llm_extraction_builds_request_and_prices_tokens(extractor, cropped_task
 
     (call,) = fake.calls
     assert call["model"] == "openai/gpt-4o"
-    assert call["response_format"] is PageTable
+    assert call["response_format"]["type"] == "json_schema"
+    assert call["response_format"]["json_schema"]["name"] == "PageTable"
+    assert call == extractor.request_body(image)  # the same body the Batch API sends
     assert call["messages"][0] == {"role": "system", "content": extractor.prompt}
     image_part = call["messages"][1]["content"][1]
     assert image_part["image_url"]["url"].startswith("data:image/jpeg;base64,")
@@ -253,7 +267,7 @@ def test_llm_extraction_builds_request_and_prices_tokens(extractor, cropped_task
 
 def test_unknown_model_costs_zero_instead_of_failing(extractor, cropped_task, monkeypatch):
     use_fake_client(extractor, monkeypatch, completion(parsed=table()))
-    monkeypatch.setattr(extractor, "model_ref", "model-genai-prices-does-not-know")
+    monkeypatch.setattr(extractor, "model", "openai/model-genai-prices-does-not-know")
     image = cropped_task.step_dir("cropped") / "p001.jpg"
 
     result = asyncio.run(extractor._llm_extraction(image))
@@ -350,3 +364,18 @@ def test_setup_and_close_without_execute_create_no_event_loop():
     ext.setup()
     assert ext._runner is None  # created on the first sync execute only
     ext.close()
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_truncated_or_filtered_output_is_invalid(finish, extractor, cropped_task, monkeypatch):
+    use_fake_client(extractor, monkeypatch, completion(parsed=table(), finish=finish))
+    with pytest.raises(LlmInvalidOutput, match=finish):
+        asyncio.run(extractor._llm_extraction(cropped_task.step_dir("cropped") / "p001.jpg"))
+
+
+def test_output_not_matching_the_schema_is_invalid(extractor, cropped_task, monkeypatch):
+    body = completion_body(parsed=table())
+    body["choices"][0]["message"]["content"] = '{"rows": "nope"}'
+    use_fake_client(extractor, monkeypatch, FakeCompletion(body))
+    with pytest.raises(LlmInvalidOutput, match="schema"):
+        asyncio.run(extractor._llm_extraction(cropped_task.step_dir("cropped") / "p001.jpg"))

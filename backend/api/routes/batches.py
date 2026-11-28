@@ -12,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from backend.api.auth import User, current_user
 from backend.api.config import settings
 from backend.api.db import get_session
+from backend.api.enums import ProcessingMode
 from backend.api.hub import hub
 from backend.api.models import Batch, Doc, pk
 from backend.api.processing import processor
@@ -52,6 +53,7 @@ async def _unique_slug(session: AsyncSession, model, base: str) -> str:
 async def create_batch(
     name: str = Form(..., min_length=1, max_length=120),
     files: list[UploadFile] = File(...),
+    processing_mode: ProcessingMode = Form(ProcessingMode.realtime),
     session: AsyncSession = Depends(get_session),
     user: User = Depends(current_user),
 ):
@@ -64,7 +66,7 @@ async def create_batch(
         return JSONResponse(DuplicateFiles(filenames=dupes).model_dump(), status_code=409)
 
     slug = await _unique_slug(session, Batch, f"{date.today():%Y%m%d}-{slugify(name) or 'batch'}")
-    batch = Batch(slug=slug, name=name.strip(), owner=user.name)
+    batch = Batch(slug=slug, name=name.strip(), owner=user.name, processing_mode=processing_mode)
     session.add(batch)
     await session.flush()  # assigns batch.id; rolled back with the rest on failure
 
@@ -103,13 +105,14 @@ async def create_batch(
         await store.after_upload(f"{slug}/{doc.slug}")
     processor.enqueue([pk(d) for d in docs])
     log.info(
-        "created batch %s (%r) with %d files, %.2f MB, owner %s",
+        "created batch %s (%r) with %d files, %.2f MB, owner %s, mode %s",
         slug,
         batch.name,
         len(docs),
         total_bytes / (1024 * 1024),
         user.name,
-        extra={"batch": slug, "n_files": len(docs), "bytes": total_bytes},
+        processing_mode.value,
+        extra={"batch": slug, "n_files": len(docs), "bytes": total_bytes, "mode": processing_mode.value},
     )
 
     (out,) = await batch_outs(session, [batch])
@@ -161,6 +164,7 @@ async def delete_batch(slug: str, session: AsyncSession = Depends(get_session)):
     batch.deleted_at = datetime.now(UTC)
     await session.commit()
     log.info("soft-deleted batch %s (%r, %d docs)", slug, batch.name, out.num_docs, extra={"batch": slug})
+    await processor.cancel_batch(pk(batch))  # in-flight OpenAI batch jobs; best effort
     files_left, flags_left = await review_stats(session)
     await hub.broadcast(
         BatchEvent(type="batch.deleted", batch=out), ReviewEvent(files_left=files_left, flags_left=flags_left)

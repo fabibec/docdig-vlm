@@ -1,5 +1,7 @@
 """End-to-end: the real raw + cropped steps (pdftoppm, OpenCV) in threads, a fake LLM step on the loop."""
 
+import asyncio
+
 import pytest
 
 from backend.api.enums import DocStatus
@@ -20,7 +22,7 @@ class WritingLlm(FakeLlmStep):
         task.step_dir("processed").mkdir(parents=True, exist_ok=True)
         nums = task.page_nums("cropped")
         for i, n in enumerate(nums, 1):
-            async with limiter:
+            async with limiter or asyncio.Semaphore(1):
                 r = ExtractionResult(
                     source="fake",
                     table=PageTable(rows=[_row(1, species="Pica pica", weight_g="12")], page_confidence=0.9),

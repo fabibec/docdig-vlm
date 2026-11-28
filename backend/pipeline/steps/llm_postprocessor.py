@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 from typing import ClassVar
 
 from backend.pipeline.models.llm_responses import CellFix, ExtractionResult, TableRow
@@ -132,6 +133,31 @@ def postprocess_rows(rows: list[dict[str, str]]) -> list[tuple[int, str, str, st
     )
 
 
+def postprocess_result(result: ExtractionResult) -> list[tuple[int, str, str, str, str]]:
+    """Apply ``postprocess_rows`` to ``result`` in place and record every change in ``result.postprocessed``.
+
+    Works on any ``ExtractionResult``, whether it came from a realtime call or a Batch API output line.
+    Returns the fixes (empty if nothing changed).
+    """
+    rows = [r.model_dump() for r in result.table.rows]
+    fixes = postprocess_rows(rows)
+    if fixes:
+        result.table.rows = [TableRow.model_validate(r) for r in rows]
+        result.postprocessed += [
+            CellFix(row_number=rows[i]["row_number"], column=col, original=orig, value=value, rule=rule)
+            for i, col, orig, value, rule in fixes
+        ]
+    return fixes
+
+
+def finalize_page(out_dir: Path, num: int, result: ExtractionResult) -> int:
+    """Post-process ``result`` and write ``processed/pNNN.{json,md,csv}``. Returns the number of changed cells."""
+    fixes = postprocess_result(result)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_result(out_dir, num, result)
+    return len(fixes)
+
+
 class LlmPostprocessor(PipelineStep):
     """``processed/pNNN.json`` -> same files, cleaned by ``postprocess_rows``. Runs right after ``LlmExtractor``."""
 
@@ -145,17 +171,10 @@ class LlmPostprocessor(PipelineStep):
             path = out_dir / f"{page_stem(num)}.json"
             result = ExtractionResult.model_validate_json(path.read_text(encoding="utf-8"))
 
-            rows = [r.model_dump() for r in result.table.rows]
-            fixes = postprocess_rows(rows)
+            fixes = postprocess_result(result)
             if not fixes:
                 log.debug("No post-processing needed for page %d", num, extra=ctx)
                 continue
-
-            result.table.rows = [TableRow.model_validate(r) for r in rows]
-            result.postprocessed += [
-                CellFix(row_number=rows[i]["row_number"], column=col, original=orig, value=value, rule=rule)
-                for i, col, orig, value, rule in fixes
-            ]
             write_result(out_dir, num, result)
             log.info(
                 "Post-processed %d cell(s) on page %d of %s (%d ditto, %d age, %d carry-over)",

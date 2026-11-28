@@ -1,9 +1,12 @@
 import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
 
-from sqlalchemy import event
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import Connection, event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from backend.api import models  # noqa: F401  (registers tables)
@@ -26,39 +29,36 @@ def _sqlite_pragmas(conn, _):
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
-def _migrate_columns(conn) -> None:
-    batch_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(batch)").fetchall()}
-    if batch_cols and "deleted_at" not in batch_cols:
-        conn.exec_driver_sql("ALTER TABLE batch ADD COLUMN deleted_at DATETIME")
-        log.info("db migration: added column batch.deleted_at", extra={"table": "batch", "column": "deleted_at"})
+MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
-    doc_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(doc)").fetchall()}
-    if doc_cols and "total_cost" not in doc_cols:
-        conn.exec_driver_sql("ALTER TABLE doc ADD COLUMN total_cost REAL")
-        log.info("db migration: added column doc.total_cost", extra={"table": "doc", "column": "total_cost"})
-        if "cost_per_page" in doc_cols:  # backfill from the old per-page average
-            res = conn.exec_driver_sql(
-                "UPDATE doc SET total_cost = cost_per_page * num_pages "
-                "WHERE cost_per_page IS NOT NULL AND num_pages IS NOT NULL"
-            )
-            log.info(
-                "db migration: backfilled doc.total_cost for %d docs",
-                res.rowcount,
-                extra={"table": "doc", "column": "total_cost"},
-            )
 
-    page_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(page)").fetchall()}
-    if page_cols and "estimated_cost" not in page_cols:
-        conn.exec_driver_sql("ALTER TABLE page ADD COLUMN estimated_cost REAL")
-        log.info("db migration: added column page.estimated_cost", extra={"table": "page", "column": "estimated_cost"})
+def _alembic_config(conn: Connection | None) -> Config:
+    """Alembic config without an ini file: the API migrates on startup, also inside the Docker image."""
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    cfg.attributes["connection"] = conn
+    return cfg
+
+
+def upgrade(conn: Connection, revision: str = "head") -> None:
+    """Migrate the DB on ``conn`` (sync connection) to ``revision``. DBs from before Alembic are adopted by the
+    baseline revision (``0001``), which only adds what is missing."""
+    command.upgrade(_alembic_config(conn), revision)
+
+
+def downgrade(conn: Connection, revision: str) -> None:
+    command.downgrade(_alembic_config(conn), revision)
+
+
+def head_revision() -> str | None:
+    return ScriptDirectory.from_config(_alembic_config(None)).get_current_head()
 
 
 async def init_db() -> None:
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
     settings.batches_dir.mkdir(parents=True, exist_ok=True)
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)  # swap for Alembic once the schema settles
-        await conn.run_sync(_migrate_columns)
+        await conn.run_sync(upgrade)
     log.info("database ready at %s", settings.db_path, extra={"db_path": str(settings.db_path)})
 
 

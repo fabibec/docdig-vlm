@@ -5,6 +5,7 @@ and can be re-run any time, also over several result folders and a subset of mod
 
     uv run -m benchmark run --model openai/gpt-6-luna:low --model anthropic/claude-haiku-5.5:low
     uv run -m benchmark run --refs scan_1972_CdB_1_20231125160539_p001 --model openai/gpt-6-luna:low
+    uv run -m benchmark run --model openai/gpt-6-luna:low --batch-api   # OpenAI Batch API, 50% price, waits
     uv run -m benchmark run --run luna=data/output                # score existing outputs, no LLM calls
     uv run -m benchmark report benchmark/results/<ts> [more dirs] [--model luna] [--cells]
 
@@ -66,7 +67,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     out = args.out or RESULTS_DIR / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty: every run gets its own folder (combine them with `report a b`)")
-    run_benchmark(out, refs, models, external)
+    run_benchmark(out, refs, models, external, batch_api=args.batch_api)
     print(write_report(load([out]), out, cells=args.cells, min_share=args.min_share))
     print(f"Results: {out}")
 
@@ -101,6 +102,11 @@ def main(argv: list[str] | None = None) -> None:
         help="label=ROOT of existing pipeline outputs (ROOT/<pdf stem>/processed/), repeatable, no LLM calls",
     )
     run.add_argument("--out", type=Path, help=f"result folder (default: {RESULTS_DIR}/<timestamp>)")
+    run.add_argument(
+        "--batch-api",
+        action="store_true",
+        help="run the models through the OpenAI Batch API (50%% price, results within 24 h; blocks while polling)",
+    )
     _report_args(run)
     run.set_defaults(func=cmd_run)
 

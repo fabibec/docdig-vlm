@@ -110,4 +110,8 @@ class ExtractionResult(BaseModel):
     input_tokens: int
     output_tokens: int
     estimated_cost: float
+    cost_reported: bool = Field(
+        default=False, description="estimated_cost is what the provider billed (usage.cost), not an estimate."
+    )
+    batch_api: bool = Field(default=False, description="Answered via the OpenAI Batch API (cost includes the discount).")
     postprocessed: list[CellFix] = Field(default_factory=list, description="Cells changed by LlmPostprocessor.")

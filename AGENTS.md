@@ -19,10 +19,14 @@ backend/pipeline/            standalone pipeline, NO imports from backend/api
   models/pipeline_parts.py   Pipeline, PipelineTask, collect_result (disk → DocResult)
   models/results.py          PageGeometry, PageResult, DocResult
   models/llm_responses.py    ExtractionResult / PageTable / Uncertainty (LLM structured output)
-  settings.py                LLM_* / OCR settings from .env
+  llm_request.py             the one request builder + response parser (realtime and Batch API)
+  batch_api.py               OpenAI Batch API: custom_id, JSONL chunks, client, CLI driver
+  settings.py                LlmSettings (LLM_* realtime) + LlmBatchSettings (LLM_BATCH_* overrides + limits), OCR
   backup/                    old OCR code, excluded from ruff; ignore
 backend/api/                 FastAPI app (granian, 1 worker; runs the pipeline in-process, bounded asyncio)
-  models.py db.py            SQLModel tables + SQLite WAL + _migrate_columns()
+  models.py db.py            SQLModel tables + SQLite WAL + Alembic upgrade on startup
+  migrations/                Alembic env.py + versions/ (0001 baseline adopts pre-Alembic DBs)
+  batch_jobs.py              Batch API mode: submit when a batch is cropped, poller, collect, cancel
   schemas.py enums.py        every request/response/WS model
   routes/                    batches, docs, review, realtime (/ws, /health)
   processing.py              Processor: CPU steps via to_thread (CPU semaphore), LLM async (LLM semaphore)
@@ -50,6 +54,7 @@ data/dataset/                ground truth (pdfs/ + output/<pdf>_pNNN.csv, `;`-se
 uv sync                                    # Python 3.12; all groups (dev + ocr)
 uv run pytest                              # ~20 s, no network; --cov=backend for coverage
 uv run ruff check backend [--fix]          # line length 120
+uvx ty check backend tests benchmark       # type check; must pass
 cd frontend && pnpm test                   # Angular unit tests
 cd frontend && pnpm lint                   # Biome lint + format check; pnpm lint:fix
 cd frontend && pnpm build                  # type-checks templates too
@@ -59,14 +64,16 @@ uv run python -m backend.pipeline run <pdf> -o data/output [--steps raw,cropped,
 docker compose up --build                  # :8000, state in ./data/docker
 ```
 
-The `processed` step and the benchmark call a paid LLM API (`.env`). Do not run them unless asked;
+The `processed` step, `--batch-api` and the benchmark call a paid LLM API (`.env`). Do not run them unless asked;
 `--steps raw,cropped` and the tests need no network.
 
 ## Cross-cutting changes: keep these in sync
 
 - **API schema change:** `backend/api/schemas.py` → `frontend/src/app/core/api/api.types.ts` (by hand) →
   API table in `docs/backend.md`.
-- **New DB column:** `models.py` **and** an `ALTER TABLE` in `db._migrate_columns()` (no Alembic; existing
+- **Schema change:** `models.py` **and** a new Alembic revision in `backend/api/migrations/versions/`
+  (`uv run alembic -c backend/api/migrations/alembic.ini revision --autogenerate -m "…"`, then review it; never
+  edit a released revision). `tests/api/test_db.py` fails on drift. Existing
   DBs in `data/state/` and `data/docker/state/` must keep working). Update the DB table in `docs/backend.md`.
 - **New UI string:** add the key to `de.ts`, `en.ts` **and** `fr.ts` (missing keys fail the build).
   Singular/plural are separate keys (`…One` / plural).
@@ -90,6 +97,14 @@ The `processed` step and the benchmark call a paid LLM API (`.env`). Do not run 
 - Don't block the event loop: sync steps run via `asyncio.to_thread` under `cpu_semaphore`; async steps
   (`AsyncPipelineStep.aexecute`) get the shared `llm_semaphore`.
 - All filesystem paths go through `ArtifactStore` (`storage.py`); the DB stores paths relative to the data dir.
+- LLM steps get an `LlmSettings` (`settings.llm` realtime, `settings.llm_batch` batch); never read `LLM_*` env
+  vars or the global settings inside a step. A new LLM setting goes into `LlmSettings` **and** `LlmBatchSettings` (as an optional
+  override); batch-only limits go into `LlmBatchSettings` only.
+- Realtime and Batch API requests are built by `llm_request.build_chat_request` and parsed by
+  `parse_chat_response` only. Batch output lines are matched by strictly parsed `custom_id`
+  (`<batch id>:<doc id>:p<NNN>`); unknown or malformed ids are ignored, never written.
+- Batch API mode: a doc in an uncollected `openai_batch_jobs` row stays `processing` and is not re-queued on
+  startup; collecting never re-persists a doc that already left `processing` (reviewer edits stay).
 - Geometry is in pixels of the **cropped** image; `col_bounds` has 12 lines for 11 printed columns.
   Later steps assume upright pages (the orientation step rewrites `raw/` and `cropped/`).
 
@@ -102,7 +117,8 @@ The `processed` step and the benchmark call a paid LLM API (`.env`). Do not run 
   `module`, `process`, …; use `file`, `pdf`, `step`). INFO for state changes, WARNING before rejecting input
   (4xx), DEBUG for reads. Never log secrets, images or prompts. Don't add handlers; `setup_logging()` owns them.
 - Tests: new behaviour gets a test in the matching `tests/` folder. Use the `api` fixture and `Factory`
-  (`tests/api/helpers.py`) instead of real uploads/pipeline runs; fake the LLM client, never call it.
+  (`tests/api/helpers.py`) instead of real uploads/pipeline runs; fake the LLM client, never call it. Batch API:
+  `tests/fake_openai.py` (`FakeOpenAI`). Tests never read `.env` (`DOCDIG_ENV_FILE=` in `tests/conftest.py`).
 - Frontend: components `OnPush`, state in `readonly` signals, reads via `httpResource(() => url)` (check
   `hasValue()` before `value()`), writes via `Api` methods returning Observables, `@if`/`@for`, `===`,
   icons from `@ng-icons/lucide`, buttons get `aria-label` + `title` from i18n.
@@ -122,3 +138,5 @@ The `processed` step and the benchmark call a paid LLM API (`.env`). Do not run 
   `PNPM_VERSION` in `.gitlab-ci.yml` must match. New packages with install scripts go into `pnpm-workspace.yaml`
   (`allowBuilds`), otherwise `pnpm install` fails.
 - `.dockerignore` excludes `docs`, `benchmark`, `*.md` and all of `data/` except `data/prompts`.
+- The frontend does not use Batch API mode yet: `api.types.ts` lacks `processing_mode` / `batch_jobs` (additive
+  fields, the SPA ignores them) and the upload dialog always sends the default `realtime`.

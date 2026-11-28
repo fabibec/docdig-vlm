@@ -7,13 +7,15 @@ Scores are computed later by ``report.py``, so scoring rules can change without 
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
+import re
 from pathlib import Path
 from typing import cast, get_args
 
 from backend.pipeline.directories import DATA_DIR, PROJECT_ROOT
-from backend.pipeline.settings import ReasoningEffort
+from backend.pipeline.settings import MODEL_NAME_PATTERN, ReasoningEffort
 from backend.pipeline.steps.llm_postprocessor import postprocess_rows
 from benchmark.scoring import COLUMNS, column_key, load_reference
 
@@ -23,7 +25,18 @@ CROP_CACHE = PROJECT_ROOT / "benchmark" / "cache"
 
 DITTO = "🔁"
 CELL_FIELDS = ["run", "page", "row", "column", "reference", "predicted", "flagged", "ref_ditto", "pred_ditto"]
-PAGE_FIELDS = ["run", "model", "effort", "page", "status", "cost", "input_tokens", "output_tokens", "flags"]
+PAGE_FIELDS = [
+    "run",
+    "model",
+    "effort",
+    "page",
+    "status",
+    "cost",
+    "input_tokens",
+    "output_tokens",
+    "flags",
+    "batch_api",
+]
 
 
 def pages_by_pdf(refs: list[str]) -> dict[str, list[int]]:
@@ -60,19 +73,28 @@ def prepare_crops(refs: list[str], shared_root: Path) -> None:
             s.close()
 
 
-def run_model(model: str, effort: str, refs: list[str], shared_root: Path, run_root: Path) -> None:
-    """Run the LLM step + post-processing for one (model, effort) on the shared crops."""
+def run_model(
+    model: str, effort: str, refs: list[str], shared_root: Path, run_root: Path, batch_api: bool = False
+) -> None:
+    """Run the LLM step + post-processing for one (model, effort) on the shared crops.
+
+    ``batch_api``: send all pages in one OpenAI Batch API submission (50% price) and wait for it instead.
+    """
     from backend.pipeline import PipelineTask
+    from backend.pipeline.batch_api import run_batch
+    from backend.pipeline.settings import settings
     from backend.pipeline.steps import LlmExtractor, LlmPostprocessor
 
-    ext = LlmExtractor()
-    ext.setup()
-    ext.model = model
-    ext.provider_id, ext.model_ref = model.split("/", 1)
     if effort not in get_args(ReasoningEffort):
         raise SystemExit(f"unknown reasoning effort {effort!r} for {model}, choose from {get_args(ReasoningEffort)}")
-    ext.reasoning_effort = cast(ReasoningEffort, effort)
+    if not re.fullmatch(MODEL_NAME_PATTERN, model):
+        raise SystemExit(f"model {model!r} must be provider/model")
+    # endpoint + key from LLM_* (realtime) or LLM_BATCH_* (batch); model and effort from the benchmark run
+    base = settings.llm_batch if batch_api else settings.llm
+    ext = LlmExtractor(base.model_copy(update={"model_name": model, "reasoning_effort": cast(ReasoningEffort, effort)}))
+    ext.setup()
     post = LlmPostprocessor()
+    tasks = []
     try:
         for pdf_stem, pages in pages_by_pdf(refs).items():
             out = run_root / pdf_stem
@@ -85,10 +107,27 @@ def run_model(model: str, effort: str, refs: list[str], shared_root: Path, run_r
             link = out / "cropped"
             if not link.exists():
                 link.symlink_to(src.resolve(), target_is_directory=True)
-            print(f"[llm] {model}:{effort} {pdf_stem} pages {pages}")
             task = PipelineTask(input_pdf=PDF_DIR / f"{pdf_stem}.pdf", output_directory=out, pages=pages)
+            if batch_api:
+                tasks.append(task)
+                continue
+            print(f"[llm] {model}:{effort} {pdf_stem} pages {pages}")
             ext.execute(task)
             post.execute(task)
+        if tasks:
+            print(f"[batch-api] {model}:{effort} {sum(len(t.page_nums('cropped')) for t in tasks)} page(s)")
+            errors = asyncio.run(
+                run_batch(
+                    ext,
+                    tasks,
+                    max_bytes=settings.batch.max_bytes,
+                    max_requests=settings.batch.max_requests,
+                    poll_interval=settings.batch.poll_interval_seconds,
+                    on_status=lambda j: print(f"[batch-api] {j.id}: {j.status} {j.completed}/{j.total}", flush=True),
+                )
+            )
+            for cid, err in sorted(errors.items()):
+                print(f"[batch-api] {cid}: {err}")  # these pages show up as "missing" in the report
     finally:
         ext.close()
 
@@ -156,6 +195,7 @@ def collect(label: str, model: str, effort: str, run_root: Path, refs: list[str]
                 "input_tokens": meta.get("input_tokens") or 0,
                 "output_tokens": meta.get("output_tokens") or 0,
                 "flags": n_flags,
+                "batch_api": int(bool(meta.get("batch_api"))),
             }
         )
         for i in range(max(len(ref.rows), len(pred_rows))):
@@ -195,7 +235,13 @@ def model_dir(model: str, effort: str) -> Path:
     return Path(provider) / name.replace("/", "_") / effort
 
 
-def run_benchmark(out: Path, refs: list[str], models: list[tuple[str, str]], external: list[tuple[str, Path]]) -> None:
+def run_benchmark(
+    out: Path,
+    refs: list[str],
+    models: list[tuple[str, str]],
+    external: list[tuple[str, Path]],
+    batch_api: bool = False,
+) -> None:
     """Run and collect every model into ``out/<provider>/<model>/<effort>/``, external outputs into
     ``out/external/<label>/``. Each folder gets ``cells.csv`` + ``pages.csv``; model folders also keep the
     LLM output (``<pdf>/processed/``), written as it arrives so a crash doesn't lose paid calls."""
@@ -204,7 +250,7 @@ def run_benchmark(out: Path, refs: list[str], models: list[tuple[str, str]], ext
     for model, effort in models:
         run_dir = out / model_dir(model, effort)
         try:
-            run_model(model, effort, refs, CROP_CACHE, run_dir)
+            run_model(model, effort, refs, CROP_CACHE, run_dir, batch_api=batch_api)
         finally:
             for link in run_dir.glob("*/cropped"):  # shared crops, only needed by the LLM step
                 if link.is_symlink():

@@ -75,3 +75,53 @@ def test_run_folder_with_page_filter_and_draw_rows(form_pdf, tmp_path):
     geom = json.loads((doc / "cropped" / "p002.geom.json").read_text())
     assert len(geom["row_bounds"]) == 12
     assert len(geom["col_bounds"]) == 12
+
+
+# ---------- --batch-api ----------
+
+
+def test_batch_api_needs_the_processed_step(form_pdf, tmp_path, capsys):
+    assert main(["run", str(form_pdf), "--steps", "raw", "--batch-api", "-o", str(tmp_path / "o")]) == 2
+    assert "--batch-api needs the processed step" in capsys.readouterr().err
+
+
+@requires_pdftoppm
+def test_batch_api_runs_local_steps_then_one_batch(form_pdf, tmp_path, monkeypatch, capsys):
+    import backend.pipeline.__main__ as cli
+    from tests.fake_openai import FakeOpenAI
+
+    server = FakeOpenAI()
+    real_setup = cli.LlmExtractor.setup
+
+    def setup(self):
+        real_setup(self)
+        self.client = server.client()
+
+    monkeypatch.setattr(cli.LlmExtractor, "setup", setup)
+    monkeypatch.setattr(cli.settings.batch, "poll_interval_seconds", 0.001)
+
+    assert main(["run", str(form_pdf), "--batch-api", "-o", str(tmp_path / "out")]) == 0
+
+    (bid,) = server.batches
+    assert [line["custom_id"] for line in server.input_lines(bid)] == ["cli:0:p001", "cli:0:p002"]
+    assert sorted(p.name for p in (tmp_path / "out" / "form" / "processed").glob("*.json")) == [
+        "p001.json",
+        "p002.json",
+    ]
+    assert "completed, 2/2 done" in capsys.readouterr().out
+
+
+@requires_pdftoppm
+def test_batch_api_unsupported_endpoint_returns_1(form_pdf, tmp_path, monkeypatch, capsys):
+    import backend.pipeline.__main__ as cli
+    from tests.fake_openai import FakeOpenAI
+
+    real_setup = cli.LlmExtractor.setup
+
+    def setup(self):
+        real_setup(self)
+        self.client = FakeOpenAI(unsupported=True).client()
+
+    monkeypatch.setattr(cli.LlmExtractor, "setup", setup)
+    assert main(["run", str(form_pdf), "--batch-api", "-o", str(tmp_path / "out")]) == 1
+    assert "does not support the Batch API" in capsys.readouterr().err

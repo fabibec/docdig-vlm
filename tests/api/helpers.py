@@ -70,13 +70,21 @@ class ApiEnv:
     def event_types(self) -> list[str]:
         return [e.type for e in self.events]
 
-    def upload(self, name: str = "Batch", files: Iterable[str | tuple[str, bytes]] = ("a.pdf",), **kw):
-        """POST /api/batches; ``files`` are filenames (content generated) or (filename, bytes)."""
+    def upload(
+        self,
+        name: str = "Batch",
+        files: Iterable[str | tuple[str, bytes]] = ("a.pdf",),
+        mode: str | None = None,
+        **kw,
+    ):
+        """POST /api/batches; ``files`` are filenames (content generated) or (filename, bytes); ``mode`` is the
+        ``processing_mode`` form field (omitted = server default)."""
         parts = []
         for f in files:
             fname, content = (f, pdf_bytes(f)) if isinstance(f, str) else f
             parts.append(("files", (fname, io.BytesIO(content), "application/pdf")))
-        return self.client.post("/api/batches", data={"name": name}, files=parts, **kw)
+        data = {"name": name} | ({"processing_mode": mode} if mode is not None else {})
+        return self.client.post("/api/batches", data=data, files=parts, **kw)
 
 
 class Factory:

@@ -8,6 +8,7 @@ requires-python = ">=3.12,<3.13"
 # Docker image installs (`uv sync --no-default-groups`), so keep heavy optional stuff out of here.
 dependencies = [
     "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
     "fastapi>=0.136.3",
     "genai-prices>=0.1.13",
     "granian>=2.8.5",
@@ -33,6 +34,7 @@ dev = [
     "scikit-learn>=1.9.1",
     "levenshtein>=0.27.5",
     "matplotlib>=3.11.2",
+    "httpx2>=2.16.2",
 ]
 # Local OCR step, never part of the Docker image.
 ocr = [

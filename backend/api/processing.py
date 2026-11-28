@@ -6,6 +6,8 @@
 - Async steps (the LLM call) run on the event loop; one LLM semaphore (``WEB_LLM_CONCURRENCY``) bounds the
   requests in flight across all documents, so every page of a doc can fan out at once.
 - This module persists results and broadcasts WS events directly; there is no IPC.
+- Batches in ``batch`` mode run only the local steps here; the LLM step goes through the OpenAI Batch API
+  (``backend/api/batch_jobs.py``).
 """
 
 import asyncio
@@ -18,9 +20,10 @@ from itertools import groupby
 
 from sqlmodel import col, delete, select, update
 
+from backend.api.batch_jobs import BatchJobManager
 from backend.api.config import settings
 from backend.api.db import SessionLocal
-from backend.api.enums import ArtifactState, DocStatus
+from backend.api.enums import ArtifactState, DocStatus, ProcessingMode
 from backend.api.flags import make_flags, row_values
 from backend.api.hub import hub
 from backend.api.models import Doc, Flag, Page, Row, pk
@@ -28,7 +31,7 @@ from backend.api.queries import doc_events, load_doc
 from backend.api.schemas import Progress
 from backend.api.storage import store
 from backend.pipeline import AsyncPipelineStep, Pipeline, PipelineStep, PipelineTask, build_pipeline
-from backend.pipeline.models.pipeline_parts import collect_result
+from backend.pipeline.models.pipeline_parts import collect_result, page_stem
 from backend.pipeline.models.results import DocResult
 
 log = logging.getLogger(__name__)
@@ -46,6 +49,8 @@ class Processor:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._cpu: asyncio.Semaphore | None = None
         self._llm: asyncio.Semaphore | None = None
+        self._submit_lock: asyncio.Lock | None = None
+        self.batch_jobs = BatchJobManager(self)
         self._pipeline_factory = pipeline_factory
         self._pipeline: Pipeline | None = None
         self._tasks: set[asyncio.Task] = set()
@@ -58,6 +63,7 @@ class Processor:
             self._loop = loop
             self._cpu = asyncio.Semaphore(self.cpu_concurrency)
             self._llm = asyncio.Semaphore(self.llm_concurrency)
+            self._submit_lock = asyncio.Lock()
 
     @property
     def cpu_semaphore(self) -> asyncio.Semaphore:
@@ -73,21 +79,38 @@ class Processor:
         assert self._llm is not None
         return self._llm
 
+    @property
+    def submit_lock(self) -> asyncio.Lock:
+        """Serialises Batch API submissions (one batch is never submitted twice)."""
+        self._bind()
+        assert self._submit_lock is not None
+        return self._submit_lock
+
     # ---------- lifecycle ----------
 
     async def start(self) -> None:
         if self._pipeline is None:
             self._pipeline = self._pipeline_factory().setup()
 
+        in_jobs = await self.batch_jobs.open_doc_ids()  # waiting for OpenAI: the poller picks them up again
         async with SessionLocal() as session:  # recover after a crash/restart
             await session.exec(
-                update(Doc).where(col(Doc.status) == DocStatus.processing).values(status=DocStatus.queued)
+                update(Doc)
+                .where(col(Doc.status) == DocStatus.processing, col(Doc.id).not_in(in_jobs))
+                .values(status=DocStatus.queued)
             )
             await session.commit()
             queued = (
                 await session.exec(select(Doc.id).where(Doc.status == DocStatus.queued).order_by(col(Doc.id)))
             ).all()
         self.enqueue([i for i in queued if i is not None])
+        if in_jobs:
+            log.info("resuming %d doc(s) on the OpenAI Batch API", len(in_jobs), extra={"count": len(in_jobs)})
+        self._spawn(self.batch_jobs.run_poller())
+
+    async def cancel_batch(self, batch_id: int) -> None:
+        """Called when a batch is deleted: cancel its in-flight OpenAI batch jobs (best effort)."""
+        await self.batch_jobs.cancel_batch(batch_id)
 
     async def stop(self) -> None:
         """Cancel running jobs (their docs are re-queued on the next start) and release the pipeline."""
@@ -98,6 +121,7 @@ class Processor:
             # A cancelled to_thread() call returns at once; the thread itself finishes its current step.
             await asyncio.gather(*tasks, return_exceptions=True)
             log.info("cancelled %d running job(s)", len(tasks), extra={"count": len(tasks)})
+        await self.batch_jobs.aclose()
         if self._pipeline is not None:
             pipeline, self._pipeline = self._pipeline, None
             await pipeline.aclose()
@@ -122,12 +146,17 @@ class Processor:
             input_pdf = store.input_pdf(doc.rel_dir, doc.filename)
             out_dir = store.doc_dir(doc.rel_dir)
             ctx = {"batch": doc.batch.slug, "doc": doc.slug, "doc_id": doc_id}
+            batch_id, mode = doc.batch_id, doc.batch.processing_mode
         progress = _ProgressRelay(self, doc_id)
         task = PipelineTask(input_pdf=input_pdf, output_directory=out_dir, on_progress=progress.report)
         t0 = time.perf_counter()
         try:
-            await self._run_pipeline(doc_id, task, ctx)
+            await self._run_pipeline(doc_id, task, ctx, local_only=mode is ProcessingMode.batch)
             await progress.drain()
+            if mode is ProcessingMode.batch:
+                log.info("doc %s cropped, waiting for the Batch API submission", ctx["doc"], extra=ctx)
+                await self.batch_jobs.doc_ready(batch_id, doc_id)
+                return
             result = await asyncio.to_thread(collect_result, task)
             doc = await self._persist(doc_id, result)
         except asyncio.CancelledError:
@@ -137,6 +166,8 @@ class Processor:
             ms = round((time.perf_counter() - t0) * 1000)
             log.exception("doc %s failed after %d ms", ctx["doc"], ms, extra={**ctx, "duration_ms": ms})
             await self._fail(doc_id, exc)
+            if mode is ProcessingMode.batch:
+                await self.batch_jobs.maybe_submit(batch_id)  # the other docs of the batch may be waiting for this one
         else:
             ms = round((time.perf_counter() - t0) * 1000)
             log.info(
@@ -157,15 +188,21 @@ class Processor:
                 },
             )
 
-    async def _run_pipeline(self, doc_id: int, task: PipelineTask, ctx: dict) -> None:
+    async def _run_pipeline(self, doc_id: int, task: PipelineTask, ctx: dict, local_only: bool = False) -> None:
         """Run the steps in order: sync groups in a thread under the CPU semaphore, async steps on the loop.
 
-        The doc becomes ``processing`` once it gets its first slot, so waiting docs stay ``queued``.
+        ``local_only`` (Batch API mode): stop before the first async step (the LLM). Its post-processing runs when
+        the batch results are unpacked. The doc becomes ``processing`` once it gets its first slot, so waiting
+        docs stay ``queued``.
         """
         if self._pipeline is None:
             raise RuntimeError("processor not started")
+        steps = self._pipeline.steps
+        if local_only:
+            first_async = next((i for i, s in enumerate(steps) if isinstance(s, AsyncPipelineStep)), len(steps))
+            steps = steps[:first_async]
         started = False
-        for is_async, group in groupby(self._pipeline.steps, key=lambda s: isinstance(s, AsyncPipelineStep)):
+        for is_async, group in groupby(steps, key=lambda s: isinstance(s, AsyncPipelineStep)):
             steps: list[PipelineStep] = list(group)
             if is_async:
                 if not started:
@@ -188,7 +225,12 @@ class Processor:
         log.info("doc %s started (%s)", doc.slug, doc.filename, extra=ctx)
         return True
 
-    async def _persist(self, doc_id: int, result: DocResult) -> Doc:
+    async def _persist(self, doc_id: int, result: DocResult, page_errors: dict[int, str] | None = None) -> Doc:
+        """Replace the doc's pages, rows and flags with ``result``.
+
+        ``page_errors`` (Batch API mode): pages without a result, recorded in ``Doc.error``; the doc only becomes
+        ``error`` if no page has a result at all.
+        """
         async with SessionLocal() as session:
             doc = await load_doc(session, doc_id)
             page_ids = select(Page.id).where(Page.doc_id == doc_id)
@@ -224,6 +266,10 @@ class Processor:
                 doc.status, doc.error = DocStatus.error, "no page produced a result"
             else:
                 doc.status = DocStatus.review if n_flags else DocStatus.done
+                doc.error = None
+            if page_errors:
+                listed = "; ".join(f"{page_stem(n)}: {msg}" for n, msg in sorted(page_errors.items()))
+                doc.error = f"{len(page_errors)} page(s) without a result: {listed}"[:2000]
             doc.num_pages = doc.num_pages or len(result.pages)
             doc.open_flags = n_flags
             if page_costs:

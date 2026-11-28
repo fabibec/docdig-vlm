@@ -4,7 +4,7 @@ from pathlib import Path
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from backend.pipeline.directories import DATA_DIR, PROJECT_ROOT
+from backend.pipeline.directories import DATA_DIR, ENV_FILE, PROJECT_ROOT
 
 
 class Settings(BaseSettings):
@@ -15,7 +15,7 @@ class Settings(BaseSettings):
         batches/<batch>/<doc>/...    artifact tree (input, raw, cropped, processed)
     """
 
-    model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", env_prefix="WEB_", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILE, env_prefix="WEB_", extra="ignore")
 
     data_dir: Path = DATA_DIR
     db_path: Path = Field(default_factory=lambda d: d["data_dir"] / "state" / "app.db")
