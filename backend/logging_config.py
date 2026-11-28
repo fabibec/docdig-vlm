@@ -2,8 +2,6 @@
 
 - Console: plain text on stderr.
 - File: rotating log, one JSON object per line (default ``<data dir>/logs/docdig.log``).
-- Pool worker processes never open the file. They send records over a multiprocessing queue;
-  a ``QueueListener`` in the main process hands them to the root handlers.
 
 All settings come from ``LOG_*`` env vars or the project ``.env`` (see ``LogSettings``).
 Add context to a record with ``extra=``: ``log.info("doc done", extra={"batch": b, "doc": d, "page": n})``.
@@ -12,7 +10,6 @@ Add context to a record with ``extra=``: ``log.info("doc done", extra={"batch": 
 import json
 import logging
 import logging.handlers
-import multiprocessing as mp
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -157,12 +154,8 @@ def _apply_levels(root: logging.Logger, level: str | int, libs_level: str | int)
         logging.getLogger(name).setLevel(parse_level(libs_level))
 
 
-_current: LogSettings | None = None
-
-
 def setup_logging(settings: LogSettings | None = None) -> LogSettings:
     """Configure the root logger of the main process: console + rotating file. Safe to call repeatedly."""
-    global _current
     s = settings or LogSettings()
     root = _reset_root()
 
@@ -180,59 +173,4 @@ def setup_logging(settings: LogSettings | None = None) -> LogSettings:
 
     _apply_levels(root, s.level, s.libs_level)
     logging.captureWarnings(True)
-    _current = s
     return s
-
-
-def current_settings() -> LogSettings:
-    """The settings of the last ``setup_logging`` call (or fresh ones from the env)."""
-    return _current or LogSettings()
-
-
-# ---------- multiprocessing ----------
-
-
-class _RootForwarder(logging.Handler):
-    """Listener-side handler: hand a worker's record to the current root handlers."""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        logging.getLogger().handle(record)
-
-
-class _WorkerQueueHandler(logging.handlers.QueueHandler):
-    """Like QueueHandler, but keeps ``msg`` free of the traceback and makes extras picklable."""
-
-    _formatter = logging.Formatter()
-
-    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
-        r = logging.makeLogRecord(record.__dict__)
-        r.msg, r.args = record.getMessage(), None
-        if record.exc_info:
-            r.exc_text = self._formatter.formatException(record.exc_info)
-        r.exc_info = None
-        for k, v in record_extras(r).items():
-            if not isinstance(v, str | int | float | bool | type(None)):
-                setattr(r, k, str(v))
-        return r
-
-
-def start_queue_listener(ctx: Any = None) -> tuple[Any, logging.handlers.QueueListener]:
-    """Main process: create a log queue (from the given mp context) and start a listener on it.
-
-    Pass the queue to ``setup_worker_logging`` in each child; call ``listener.stop()`` on shutdown.
-    """
-    queue = (ctx or mp.get_context("spawn")).Queue()
-    listener = logging.handlers.QueueListener(queue, _RootForwarder())
-    listener.start()
-    return queue, listener
-
-
-def setup_worker_logging(queue: Any, level: str | int = "INFO", libs_level: str | int = "WARNING") -> None:
-    """Child process: drop all root handlers and send every record to the main process over ``queue``."""
-    root = logging.getLogger()
-    for h in list(root.handlers):
-        root.removeHandler(h)
-        h.close()
-    root.addHandler(_mark(_WorkerQueueHandler(queue)))
-    _apply_levels(root, level, libs_level)
-    logging.captureWarnings(True)

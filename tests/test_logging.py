@@ -1,9 +1,8 @@
-"""Logging core: JSON format, rotating file, settings, worker -> main process queue forwarding."""
+"""Logging core: JSON format, rotating file, settings."""
 
 import json
 import logging
 import logging.handlers
-import multiprocessing as mp
 from pathlib import Path
 
 import pytest
@@ -14,8 +13,6 @@ from backend.logging_config import (
     TextFormatter,
     parse_level,
     setup_logging,
-    setup_worker_logging,
-    start_queue_listener,
 )
 
 
@@ -65,7 +62,7 @@ def test_json_formatter_fields_and_extras():
     assert out["msg"] == "hello world"
     assert out["level"] == "WARNING"
     assert out["logger"] == "backend.test"
-    assert out["process"] == mp.current_process().name
+    assert out["process"] == "MainProcess"
     assert out["line"] == 42
     assert out["ts"].endswith("+00:00") and "." in out["ts"]  # ISO 8601 UTC with ms
     assert (out["batch"], out["doc"], out["page"], out["duration_ms"]) == ("b-1", "d-1", 3, 12.5)
@@ -173,38 +170,3 @@ def test_rotation(tmp_path):
     assert files == ["docdig.log", "docdig.log.1", "docdig.log.2"]
     for p in _log_file(s).parent.iterdir():
         _lines(p)  # every rotated file is still valid JSON lines
-
-
-# ---------- worker processes ----------
-
-
-def _child(queue) -> None:
-    setup_worker_logging(queue, "INFO")
-    log = logging.getLogger("backend.child")
-    log.info("from child", extra={"doc": "d-9", "obj": object()})
-    log.debug("filtered")
-    try:
-        raise ZeroDivisionError("division by zero")
-    except ZeroDivisionError:
-        log.exception("child failed")
-
-
-def test_queue_forwarding_from_spawned_process(tmp_path):
-    s = setup_logging(_settings(tmp_path))
-    ctx = mp.get_context("spawn")
-    queue, listener = start_queue_listener(ctx)
-    try:
-        p = ctx.Process(target=_child, args=(queue,), name="SpawnProcess-test")
-        p.start()
-        p.join(60)
-        assert p.exitcode == 0
-    finally:
-        listener.stop()
-
-    recs = [r for r in _lines(s) if r["logger"] == "backend.child"]
-    assert [r["msg"] for r in recs] == ["from child", "child failed"]
-    first, failed = recs
-    assert first["process"] == "SpawnProcess-test" and first["doc"] == "d-9"
-    assert first["obj"].startswith("<object object")  # unpicklable extra was stringified
-    assert "ZeroDivisionError" in failed["exc"]
-    assert "ZeroDivisionError" not in failed["msg"]  # traceback not duplicated into msg

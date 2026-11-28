@@ -5,7 +5,7 @@ services:
     image: docdig:latest
     ports:
       - "8000:8000"
-    env_file: .env          # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_NAME, optional WEB_POOL_SIZE
+    env_file: .env          # LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_NAME, optional WEB_CPU_CONCURRENCY, WEB_LLM_CONCURRENCY
     volumes:
       - ./data/docker:/data   # state/app.db + batches/<batch>/<doc>/... artifacts
       # - ./data/prompts:/app/prompts:ro   # override the LLM prompt without rebuilding

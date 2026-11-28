@@ -1,26 +1,23 @@
-"""Document processing in a process pool.
+"""Document processing inside the API process, with bounded asyncio concurrency.
 
-- Unit of work = one Doc (file). Batches are split into docs and spread over the pool.
-- Workers never touch the DB: they write artifacts and return a DocResult (JSON).
-  Progress comes back over a multiprocessing queue, read by a thread and handed to the loop.
-- This process is the only DB writer; it persists results and broadcasts WS events.
+- Unit of work = one Doc (file). Every enqueued doc gets an asyncio task.
+- CPU-bound steps (``raw``: pdftoppm, ``cropped``: OpenCV) run in threads via ``asyncio.to_thread``, guarded by
+  the CPU semaphore (``WEB_CPU_CONCURRENCY``). Both release the GIL for their heavy parts.
+- Async steps (the LLM call) run on the event loop; one LLM semaphore (``WEB_LLM_CONCURRENCY``) bounds the
+  requests in flight across all documents, so every page of a doc can fan out at once.
+- This module persists results and broadcasts WS events directly; there is no IPC.
 """
 
 import asyncio
 import logging
-import multiprocessing as mp
-import threading
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable
 from datetime import UTC, datetime
-from logging.handlers import QueueListener
-from multiprocessing.queues import Queue
-from typing import Any
+from itertools import groupby
 
 from sqlmodel import col, delete, select, update
 
-from backend.api import worker
 from backend.api.config import settings
 from backend.api.db import SessionLocal
 from backend.api.enums import ArtifactState, DocStatus
@@ -30,42 +27,57 @@ from backend.api.models import Doc, Flag, Page, Row, pk
 from backend.api.queries import doc_events, load_doc
 from backend.api.schemas import Progress
 from backend.api.storage import store
-from backend.logging_config import current_settings, start_queue_listener
+from backend.pipeline import AsyncPipelineStep, Pipeline, PipelineStep, PipelineTask, build_pipeline
+from backend.pipeline.models.pipeline_parts import collect_result
 from backend.pipeline.models.results import DocResult
 
 log = logging.getLogger(__name__)
 
 
 class Processor:
-    def __init__(self, pool_size: int):
-        self.pool_size = pool_size
-        self._ctx = mp.get_context("spawn")  # never fork a process that runs an event loop
-        self._pool: ProcessPoolExecutor | None = None
-        self._queue: Queue | None = None
-        self._log_listener: QueueListener | None = None
-        self._log_queue: Any = None
-        self._reader: threading.Thread | None = None
+    def __init__(
+        self,
+        cpu_concurrency: int,
+        llm_concurrency: int,
+        pipeline_factory: Callable[[], Pipeline] = build_pipeline,
+    ):
+        self.cpu_concurrency = cpu_concurrency
+        self.llm_concurrency = llm_concurrency
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._slots = asyncio.Semaphore(pool_size)
+        self._cpu: asyncio.Semaphore | None = None
+        self._llm: asyncio.Semaphore | None = None
+        self._pipeline_factory = pipeline_factory
+        self._pipeline: Pipeline | None = None
         self._tasks: set[asyncio.Task] = set()
+
+    # ---------- semaphores (one pair per event loop: the app has one, tests start several) ----------
+
+    def _bind(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._loop = loop
+            self._cpu = asyncio.Semaphore(self.cpu_concurrency)
+            self._llm = asyncio.Semaphore(self.llm_concurrency)
+
+    @property
+    def cpu_semaphore(self) -> asyncio.Semaphore:
+        """Guards ``raw`` + ``cropped`` (threads)."""
+        self._bind()
+        assert self._cpu is not None
+        return self._cpu
+
+    @property
+    def llm_semaphore(self) -> asyncio.Semaphore:
+        """Guards LLM requests in flight, shared by all documents."""
+        self._bind()
+        assert self._llm is not None
+        return self._llm
 
     # ---------- lifecycle ----------
 
     async def start(self) -> None:
-        self._loop = asyncio.get_running_loop()
-        self._queue = self._ctx.Queue()
-        self._log_queue, self._log_listener = start_queue_listener(self._ctx)  # workers log via the main process
-        log_cfg = current_settings()
-        self._pool = ProcessPoolExecutor(
-            max_workers=self.pool_size,
-            mp_context=self._ctx,
-            initializer=worker.init_worker,
-            initargs=(self._queue, self._log_queue, log_cfg.level, log_cfg.libs_level),
-        )
-        self._reader = threading.Thread(
-            target=self._read_progress, args=(self._queue, self._loop), name="progress-reader", daemon=True
-        )
-        self._reader.start()
+        if self._pipeline is None:
+            self._pipeline = self._pipeline_factory().setup()
 
         async with SessionLocal() as session:  # recover after a crash/restart
             await session.exec(
@@ -78,19 +90,17 @@ class Processor:
         self.enqueue([i for i in queued if i is not None])
 
     async def stop(self) -> None:
-        for t in self._tasks:
+        """Cancel running jobs (their docs are re-queued on the next start) and release the pipeline."""
+        tasks = list(self._tasks)
+        for t in tasks:
             t.cancel()
-        if self._pool:
-            self._pool.shutdown(wait=False, cancel_futures=True)
-        if self._queue:
-            self._queue.put(None)
-        if self._log_listener:
-            # Workers may still log while they finish the current doc: stop the listener only after they exit.
-            # (A daemon thread; if the interpreter ends first, the pool's own exit hook has joined the workers.)
-            children, listener, self._log_listener = mp.active_children(), self._log_listener, None
-            threading.Thread(
-                target=_stop_log_listener, args=(children, listener, self._log_queue), name="log-stop", daemon=True
-            ).start()
+        if tasks:
+            # A cancelled to_thread() call returns at once; the thread itself finishes its current step.
+            await asyncio.gather(*tasks, return_exceptions=True)
+            log.info("cancelled %d running job(s)", len(tasks), extra={"count": len(tasks)})
+        if self._pipeline is not None:
+            pipeline, self._pipeline = self._pipeline, None
+            await pipeline.aclose()
 
     # ---------- jobs ----------
 
@@ -98,52 +108,85 @@ class Processor:
         if doc_ids:
             log.info("enqueued %d doc(s)", len(doc_ids), extra={"count": len(doc_ids)})
         for doc_id in doc_ids:
-            t = asyncio.create_task(self._process(doc_id))
-            self._tasks.add(t)
-            t.add_done_callback(self._tasks.discard)
+            self._spawn(self._process(doc_id))
+
+    def _spawn(self, coro) -> asyncio.Task:
+        t = asyncio.create_task(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+        return t
 
     async def _process(self, doc_id: int) -> None:
-        async with self._slots:
-            async with SessionLocal() as session:
-                doc = await load_doc(session, doc_id)
-                doc.status, doc.error, doc.updated_at = DocStatus.processing, None, datetime.now(UTC)
-                await session.commit()
-                await hub.broadcast(*await doc_events(session, doc))
-                input_pdf = store.input_pdf(doc.rel_dir, doc.filename)
-                out_dir = store.doc_dir(doc.rel_dir)
-                ctx = {"batch": doc.batch.slug, "doc": doc.slug, "doc_id": doc_id}
-            log.info("doc %s started (%s)", doc.slug, doc.filename, extra=ctx)
-            t0 = time.perf_counter()
-            try:
-                result_json = await asyncio.get_running_loop().run_in_executor(
-                    self._pool, worker.run_doc, doc_id, str(input_pdf), str(out_dir)
-                )
-                doc = await self._persist(doc_id, DocResult.model_validate_json(result_json))
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                ms = round((time.perf_counter() - t0) * 1000)
-                log.exception("doc %s failed after %d ms", ctx["doc"], ms, extra={**ctx, "duration_ms": ms})
-                await self._fail(doc_id, exc)
+        async with SessionLocal() as session:
+            doc = await load_doc(session, doc_id)
+            input_pdf = store.input_pdf(doc.rel_dir, doc.filename)
+            out_dir = store.doc_dir(doc.rel_dir)
+            ctx = {"batch": doc.batch.slug, "doc": doc.slug, "doc_id": doc_id}
+        progress = _ProgressRelay(self, doc_id)
+        task = PipelineTask(input_pdf=input_pdf, output_directory=out_dir, on_progress=progress.report)
+        t0 = time.perf_counter()
+        try:
+            await self._run_pipeline(doc_id, task, ctx)
+            await progress.drain()
+            result = await asyncio.to_thread(collect_result, task)
+            doc = await self._persist(doc_id, result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await progress.drain()
+            ms = round((time.perf_counter() - t0) * 1000)
+            log.exception("doc %s failed after %d ms", ctx["doc"], ms, extra={**ctx, "duration_ms": ms})
+            await self._fail(doc_id, exc)
+        else:
+            ms = round((time.perf_counter() - t0) * 1000)
+            log.info(
+                "doc %s finished: %s, %s page(s), %d open flag(s), %d ms, cost %s",
+                doc.slug,
+                doc.status.value,
+                doc.num_pages,
+                doc.open_flags,
+                ms,
+                doc.total_cost,
+                extra={
+                    **ctx,
+                    "status": doc.status.value,
+                    "pages": doc.num_pages,
+                    "open_flags": doc.open_flags,
+                    "duration_ms": ms,
+                    "total_cost": doc.total_cost,
+                },
+            )
+
+    async def _run_pipeline(self, doc_id: int, task: PipelineTask, ctx: dict) -> None:
+        """Run the steps in order: sync groups in a thread under the CPU semaphore, async steps on the loop.
+
+        The doc becomes ``processing`` once it gets its first slot, so waiting docs stay ``queued``.
+        """
+        if self._pipeline is None:
+            raise RuntimeError("processor not started")
+        started = False
+        for is_async, group in groupby(self._pipeline.steps, key=lambda s: isinstance(s, AsyncPipelineStep)):
+            steps: list[PipelineStep] = list(group)
+            if is_async:
+                if not started:
+                    started = await self._mark_processing(doc_id, ctx)
+                for step in steps:
+                    assert isinstance(step, AsyncPipelineStep)
+                    await step.aexecute(task, self.llm_semaphore)
             else:
-                ms = round((time.perf_counter() - t0) * 1000)
-                log.info(
-                    "doc %s finished: %s, %s page(s), %d open flag(s), %d ms, cost %s",
-                    doc.slug,
-                    doc.status.value,
-                    doc.num_pages,
-                    doc.open_flags,
-                    ms,
-                    doc.total_cost,
-                    extra={
-                        **ctx,
-                        "status": doc.status.value,
-                        "pages": doc.num_pages,
-                        "open_flags": doc.open_flags,
-                        "duration_ms": ms,
-                        "total_cost": doc.total_cost,
-                    },
-                )
+                async with self.cpu_semaphore:
+                    if not started:
+                        started = await self._mark_processing(doc_id, ctx)
+                    await asyncio.to_thread(Pipeline.run_steps, task, steps)
+
+    async def _mark_processing(self, doc_id: int, ctx: dict) -> bool:
+        async with SessionLocal() as session:
+            doc = await load_doc(session, doc_id)
+            doc.status, doc.error, doc.updated_at = DocStatus.processing, None, datetime.now(UTC)
+            await session.commit()
+            await hub.broadcast(*await doc_events(session, doc))
+        log.info("doc %s started (%s)", doc.slug, doc.filename, extra=ctx)
+        return True
 
     async def _persist(self, doc_id: int, result: DocResult) -> Doc:
         async with SessionLocal() as session:
@@ -202,11 +245,6 @@ class Processor:
 
     # ---------- progress ----------
 
-    def _read_progress(self, queue: Queue, loop: asyncio.AbstractEventLoop) -> None:
-        """Thread: block on the mp queue and forward to the event loop."""
-        while (item := queue.get()) is not None:
-            asyncio.run_coroutine_threadsafe(self._on_progress(*item), loop)
-
     async def _on_progress(self, doc_id: int, step: str, page: int, pages: int) -> None:
         async with SessionLocal() as session:
             doc = await load_doc(session, doc_id)
@@ -217,11 +255,39 @@ class Processor:
         await hub.broadcast(events[0])  # only the DocEvent; counts don't change mid-run
 
 
-def _stop_log_listener(children: list, listener: QueueListener, queue: Any) -> None:
-    for p in children:
-        p.join()
-    listener.stop()
-    queue.close()
+class _ProgressRelay:
+    """Hands ``on_progress`` calls (from a step thread or the loop) to the loop, in order, for one doc.
+
+    ``drain`` waits for every pending event, so the final status is never overtaken by a progress event.
+    """
+
+    def __init__(self, processor: Processor, doc_id: int):
+        self._processor = processor
+        self._doc_id = doc_id
+        self._loop = asyncio.get_running_loop()
+        self._lock = asyncio.Lock()  # FIFO: events are handled in the order they were reported
+        self._pending: list[asyncio.Task] = []
+
+    def report(self, step: str, page: int, pages: int) -> None:
+        self._loop.call_soon_threadsafe(self._schedule, step, page, pages)
+
+    def _schedule(self, step: str, page: int, pages: int) -> None:
+        self._pending.append(self._processor._spawn(self._send(step, page, pages)))
+
+    async def _send(self, step: str, page: int, pages: int) -> None:
+        async with self._lock:
+            try:
+                await self._processor._on_progress(self._doc_id, step, page, pages)
+            except Exception:
+                log.warning(
+                    "progress event for doc %d failed", self._doc_id, exc_info=True, extra={"doc_id": self._doc_id}
+                )
+
+    async def drain(self) -> None:
+        await asyncio.sleep(0)  # let callbacks queued by call_soon_threadsafe run first
+        while self._pending:
+            pending, self._pending = self._pending, []
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
-processor = Processor(settings.pool_size)
+processor = Processor(settings.cpu_concurrency, settings.llm_concurrency)

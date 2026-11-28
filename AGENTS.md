@@ -21,11 +21,11 @@ backend/pipeline/            standalone pipeline, NO imports from backend/api
   models/llm_responses.py    ExtractionResult / PageTable / Uncertainty (LLM structured output)
   settings.py                LLM_* / OCR settings from .env
   backup/                    old OCR code, excluded from ruff; ignore
-backend/api/                 FastAPI app (granian, 1 worker; ProcessPoolExecutor does the work)
+backend/api/                 FastAPI app (granian, 1 worker; runs the pipeline in-process, bounded asyncio)
   models.py db.py            SQLModel tables + SQLite WAL + _migrate_columns()
   schemas.py enums.py        every request/response/WS model
   routes/                    batches, docs, review, realtime (/ws, /health)
-  processing.py worker.py    pool orchestration / code running inside pool processes
+  processing.py              Processor: CPU steps via to_thread (CPU semaphore), LLM async (LLM semaphore)
   flags.py queries.py        flag generation / shared read helpers + schema builders
   storage.py                 ArtifactStore: the only place that builds absolute paths
 frontend/src/app/            Angular 22, standalone, zoneless, signals, httpResource, Tailwind 4 + zard
@@ -38,7 +38,7 @@ benchmark/                   `uv run -m benchmark run|report`: collect.py (LLM �
 backend/logging_config.py    LOG_* settings, console text + rotating JSON-lines file, worker log queue
 tests/                       pytest: api/ (routes, flags, processing, WS, DB), pipeline/, benchmark/, test_logging.py
   conftest.py                dummy LLM env, LOG_FILE=, tmp WEB_DATA_DIR (set before imports)
-  api/conftest.py helpers.py `api` fixture (own SQLite + artifact dir, no process pool) + Factory for rows
+  api/conftest.py helpers.py `api` fixture (own SQLite + artifact dir, processor not started) + Factory for rows
 .gitlab-ci.yml               test (pytest+ruff, biome+ng test) → build → health-check → manual promote/deploy
 data/prompts/llm_prompt.txt  the LLM prompt (copied into the Docker image)
 data/dataset/                ground truth (pdfs/ + output/<pdf>_pNNN.csv, `;`-separated) — edit only on request
@@ -86,7 +86,9 @@ The `processed` step and the benchmark call a paid LLM API (`.env`). Do not run 
   `review.pending` (see existing routes).
 - Batch delete is **soft** (`Batch.deleted_at`). Every query that lists batches/docs or builds the review queue
   must filter `Batch.deleted_at.is_(None)`; doc routes 404 for docs of deleted batches. Never delete files.
-- Only the main process writes the DB; pool workers only run the pipeline and return `DocResult` JSON.
+- Only the API process writes the DB. Pipeline steps never touch it: `Processor` persists the `DocResult`.
+- Don't block the event loop: sync steps run via `asyncio.to_thread` under `cpu_semaphore`; async steps
+  (`AsyncPipelineStep.aexecute`) get the shared `llm_semaphore`.
 - All filesystem paths go through `ArtifactStore` (`storage.py`); the DB stores paths relative to the data dir.
 - Geometry is in pixels of the **cropped** image; `col_bounds` has 12 lines for 11 printed columns.
   Later steps assume upright pages (the orientation step rewrites `raw/` and `cropped/`).
@@ -109,8 +111,6 @@ The `processed` step and the benchmark call a paid LLM API (`.env`). Do not run 
 
 ## Gotchas
 
-- Exceptions raised in pool workers are re-raised as `worker.WorkerError("<Type>: <msg>")`, because many
-  third-party exceptions can't be unpickled in the main process. The real traceback is in the worker's log.
 - A doc can't be renamed while `queued`/`processing` (409): the worker reads `input/<filename>`.
 - Coverage needs `concurrency = ["greenlet", "thread"]` in `[tool.coverage.run]` (async SQLAlchemy).
 - `benchmark/results/` and `benchmark/cache/` are generated output; never edit by hand.

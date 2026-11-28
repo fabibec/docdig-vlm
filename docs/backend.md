@@ -17,6 +17,8 @@ Standalone, no web dependencies. `build_pipeline()` in `__init__.py` assembles t
 - `PipelineTask` describes one PDF: output folder, optional page filter and `on_progress(step, page, pages)` callback.
 - `Pipeline.run(task, only=[...])` returns a `DocResult`: per page, the geometry, the LLM `PageTable` and the
   estimated LLM cost (`genai-prices`).
+- `LlmExtractor` is an `AsyncPipelineStep`: `execute(task)` for sync callers (CLI, benchmark),
+  `await aexecute(task, limiter)` inside an event loop (the web app passes its shared LLM semaphore).
 - `build_pipeline(ocr=…, tesseract=…)`: the OCR steps need the `ocr` dependency group and are imported lazily.
   When one of them is enabled, the LLM step is left out.
 - The LLM is called through the OpenAI client against any compatible endpoint (`LLM_BASE_URL`, e.g. OpenRouter).
@@ -54,12 +56,11 @@ Lines closer than 0.75 × the median row height are dropped (`drop_spurious_line
 
 | Module | Purpose |
 |---|---|
-| `app.py` | FastAPI app, lifespan (DB + pool), `/api` router, access log, SPA fallback |
+| `app.py` | FastAPI app, lifespan (DB + processor), `/api` router, access log, SPA fallback |
 | `config.py` | `Settings` (env prefix `WEB_`) |
 | `db.py`, `models.py` | async SQLite (WAL) + SQLModel tables `Batch`, `Doc`, `Page`, `Row`, `Flag` |
 | `schemas.py`, `enums.py` | every request/response + WS event model |
-| `processing.py` | process pool orchestration, persistence, events |
-| `worker.py` | code that runs inside pool processes (pipeline only) |
+| `processing.py` | runs the pipeline in-process (bounded asyncio), persistence, events |
 | `flags.py` | LLM uncertainties + plausibility rules → flags |
 | `queries.py` | shared read helpers / schema builders |
 | `storage.py` | `ArtifactStore`, the only owner of absolute paths, plus Nextcloud hook points |
@@ -70,12 +71,21 @@ Lines closer than 0.75 × the median row height are dropped (`drop_spurious_line
 
 ```mermaid
 flowchart LR
-  API["FastAPI (1 Granian worker)"] -- "run_doc(doc) per file" --> Pool["ProcessPoolExecutor (spawn)"]
-  Pool -- "progress (mp.Queue)" --> Reader["reader thread"] --> Hub["WS hub"]
-  Pool -- "DocResult JSON" --> API -- "only writer" --> DB[("SQLite")]
+  API["FastAPI (1 Granian worker)"] -- "1 asyncio task per doc" --> CPU["raw + cropped<br/>to_thread, CPU semaphore"]
+  CPU --> LLM["processed<br/>async, LLM semaphore"]
+  CPU -- progress --> Hub["WS hub"]
+  LLM -- progress --> Hub
+  LLM -- "DocResult" --> API -- "only writer" --> DB[("SQLite")]
 ```
 
-- One job per document. At most `WEB_POOL_SIZE` documents run in parallel; each worker builds the pipeline once.
+- Everything runs in the API process; there is no process pool and no IPC. The pipeline is built once at startup.
+- One asyncio task per document. The sync steps (`raw`: pdftoppm, `cropped`: OpenCV) run in a thread via
+  `asyncio.to_thread`. At most `WEB_CPU_CONCURRENCY` of them run at once; both release the GIL for the heavy work.
+- The LLM step is async (`AsyncPipelineStep.aexecute`). All pages of a doc are sent at once, but at most
+  `WEB_LLM_CONCURRENCY` requests are in flight over all documents.
+- A doc stays `queued` until it gets its first CPU slot, then becomes `processing`.
+- Progress from the step threads is handed to the event loop in order and broadcast as `doc.status`.
+- Shutdown cancels the running tasks. A step already running in a thread finishes its current work, but nothing is persisted.
 - After a job, the main process replaces the doc's pages, rows and flags. The status becomes `review` (open flags), `done`, or `error`.
 - Each page stores its `estimated_cost`; `Doc.total_cost` is the sum over the pages.
 - On startup, docs left in `processing` are re-queued.
@@ -206,9 +216,10 @@ you add a column. Paths are stored relative to the artifact root.
 | `WEB_DATA_DIR` | `./data` | `/data` (compose: `./data/docker`) |
 | `WEB_DB_PATH` | `<data>/state/app.db` | |
 | `WEB_FRONTEND_DIR` | `frontend/dist/browser` | `/app/static` |
-| `WEB_POOL_SIZE` | `2` | |
+| `WEB_CPU_CONCURRENCY` | CPU count (1–256) | |
+| `WEB_LLM_CONCURRENCY` | `16` (1–1024) | |
 | `WEB_MAX_UPLOAD_MB` | `200` (per file) | |
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL_NAME`, `LLM_REASONING_EFFORT`, `LLM_SEED`, `LLM_PROMPT_FILE`, `STEP_CONCURRENCY` | `.env` (see `.env.example`) | env |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL_NAME`, `LLM_REASONING_EFFORT`, `LLM_SEED`, `LLM_PROMPT_FILE`, `STEP_CONCURRENCY` (CLI only; the API uses `WEB_LLM_CONCURRENCY`) | `.env` (see `.env.example`) | env |
 | `LLM_PROMPT_FILE` | `data/prompts/llm_prompt.txt` | `/app/prompts/llm_prompt.txt` |
 | `OCR_*`, `LLAMA_CPP_*`, `MODEL_CACHE_DIR`, `HF_TOKEN` | see `backend/pipeline/settings.py` | not used (no OCR in the image) |
 | `LOG_LEVEL` | `INFO` (any case) | |
@@ -226,8 +237,6 @@ you add a column. Paths are stored relative to the artifact root.
 - It rotates at `LOG_MAX_BYTES`. Old files are `docdig.log.1` (newest) up to `docdig.log.<LOG_BACKUP_COUNT>`.
 - JSON fields: `ts` (UTC), `level`, `logger`, `msg`, `process`, `module`, `line`, `exc` (traceback) and
   every `extra=` field.
-- Pool workers do not write the file. They send their records over a queue to the main process
-  (`start_queue_listener` / `setup_worker_logging`). `process` shows the worker, e.g. `SpawnProcess-1`.
 - Each `/api` request gets one line from `backend.api.access` (`method`, `path`, `status`, `duration_ms`).
   `/api/health` is skipped; page image and PDF downloads log at `DEBUG`.
 - Use `log = logging.getLogger(__name__)`. Add context with `extra=`, for example
@@ -243,10 +252,10 @@ you add a column. Paths are stored relative to the artifact root.
 
 | Folder | What it covers |
 |---|---|
-| `tests/api/` | every route, flag rules, processing (`_persist`, `_fail`, re-queue), WebSocket events, DB migration. Each test gets its own SQLite file and artifact folder (`api` fixture); the process pool never starts. |
+| `tests/api/` | every route, flag rules, processing (`_persist`, `_fail`, semaphores, threads vs. loop, cancel, re-queue), WebSocket events, DB migration. Each test gets its own SQLite file and artifact folder (`api` fixture); the processor never starts. |
 | `tests/pipeline/` | image extraction, table extraction and orientation on synthetic forms and the sample scans, `Pipeline`/`collect_result`, the LLM step with a fake client, the CLI |
 | `tests/benchmark/` | the scoring rules, collecting raw cells and building the report (`benchmark/`) |
-| `tests/test_logging.py` | JSON format, rotation, settings, forwarding from a worker process |
+| `tests/test_logging.py` | JSON format, rotation, settings |
 
 - `tests/conftest.py` sets a dummy `LLM_BASE_URL`/`LLM_API_KEY`, `LOG_FILE=` and a temporary
   `WEB_DATA_DIR` before anything is imported, so tests never touch `data/`.

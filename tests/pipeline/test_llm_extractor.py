@@ -232,7 +232,7 @@ def test_llm_extraction_builds_request_and_prices_tokens(extractor, cropped_task
     fake = use_fake_client(extractor, monkeypatch, completion(parsed=table()))
     image = cropped_task.step_dir("cropped") / "p001.jpg"
 
-    result = extractor.runner.run(extractor._llm_extraction(image))
+    result = asyncio.run(extractor._llm_extraction(image))
 
     (call,) = fake.calls
     assert call["model"] == "openai/gpt-4o"
@@ -256,7 +256,7 @@ def test_unknown_model_costs_zero_instead_of_failing(extractor, cropped_task, mo
     monkeypatch.setattr(extractor, "model_ref", "model-genai-prices-does-not-know")
     image = cropped_task.step_dir("cropped") / "p001.jpg"
 
-    result = extractor.runner.run(extractor._llm_extraction(image))
+    result = asyncio.run(extractor._llm_extraction(image))
 
     assert result.estimated_cost == 0.0
     assert result.table == table()
@@ -272,10 +272,10 @@ def test_refusal_or_missing_output_raises_llm_refusal(parsed, refusal, match, ex
     image = cropped_task.step_dir("cropped") / "p001.jpg"
 
     with pytest.raises(LlmRefusal, match=match) as err:
-        extractor.runner.run(extractor._llm_extraction(image))
+        asyncio.run(extractor._llm_extraction(image))
 
     assert "p001.jpg" in str(err.value)
-    assert isinstance(err.value, RuntimeError)  # pool workers catch it as a normal error
+    assert isinstance(err.value, RuntimeError)  # the processor catches it as a normal error
 
 
 def test_refusal_aborts_execute_and_writes_no_json(extractor, cropped_task, monkeypatch):
@@ -299,3 +299,54 @@ def test_extraction_result_json_round_trip():
     r = ExtractionResult(source="a/b", table=table(), input_tokens=1, output_tokens=2, estimated_cost=0.1)
     assert ExtractionResult.model_validate_json(r.model_dump_json()) == r
     assert json.loads(r.model_dump_json())["estimated_cost"] == 0.1
+
+
+# ---------------------------------------------------------------- async API (used by the web app)
+
+
+def test_aexecute_uses_the_shared_limiter(extractor, make_task, monkeypatch):
+    """Two docs sharing one semaphore never exceed it together (the API's LLM_SEMAPHORE)."""
+    tasks = [make_task(name=f"doc{i}") for i in (1, 2)]
+    for t in tasks:
+        t.step_dir("cropped").mkdir(parents=True)
+        for n in range(1, 5):
+            (t.step_dir("cropped") / f"{page_stem(n)}.jpg").write_bytes(b"")
+    state = {"now": 0, "max": 0}
+    inner = fake_extraction()
+
+    async def slow(image, ctx=None):
+        state["now"] += 1
+        state["max"] = max(state["max"], state["now"])
+        await asyncio.sleep(0.01)
+        state["now"] -= 1
+        return await inner(image)
+
+    monkeypatch.setattr(extractor, "_llm_extraction", slow)
+    extractor.concurrency = 100  # ignored when a limiter is passed
+
+    async def both():
+        limiter = asyncio.Semaphore(3)
+        await asyncio.gather(*(extractor.aexecute(t, limiter) for t in tasks))
+
+    asyncio.run(both())
+
+    assert state["max"] == 3
+    assert all(len(list(t.step_dir("processed").glob("*.json"))) == 4 for t in tasks)
+
+
+def test_aexecute_runs_inside_a_running_loop(extractor, cropped_task, monkeypatch):
+    monkeypatch.setattr(extractor, "_llm_extraction", fake_extraction())
+
+    async def main():
+        await extractor.aexecute(cropped_task)
+        await extractor.aclose()
+
+    asyncio.run(main())
+    assert len(list(cropped_task.step_dir("processed").glob("*.json"))) == 2
+
+
+def test_setup_and_close_without_execute_create_no_event_loop():
+    ext = LlmExtractor()
+    ext.setup()
+    assert ext._runner is None  # created on the first sync execute only
+    ext.close()

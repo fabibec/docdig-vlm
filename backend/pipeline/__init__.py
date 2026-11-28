@@ -7,7 +7,7 @@ Standalone: no dependency on the web app. Entry points:
     uv run python -m backend.main              (playground: data/input -> data/output)
 """
 
-from backend.pipeline.models.pipeline_parts import Pipeline, PipelineTask
+from backend.pipeline.models.pipeline_parts import AsyncPipelineStep, Pipeline, PipelineStep, PipelineTask
 from backend.pipeline.models.results import DocResult, PageGeometry, PageResult
 
 STEP_NAMES = ["raw", "cropped", "processed"]
@@ -44,10 +44,12 @@ def build_pipeline(draw_rows: bool = False, ocr: bool = False, tesseract: bool =
 
 __all__ = [
     "STEP_NAMES",
+    "AsyncPipelineStep",
     "DocResult",
     "PageGeometry",
     "PageResult",
     "Pipeline",
+    "PipelineStep",
     "PipelineTask",
     "TableOrientationDetector",
     "build_pipeline",

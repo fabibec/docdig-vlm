@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -81,6 +82,17 @@ class PipelineStep(ABC):
     def execute(self, task: PipelineTask) -> None: ...
 
 
+class AsyncPipelineStep(PipelineStep):
+    """A step whose work is async I/O (e.g. LLM calls). ``execute`` stays usable from sync code (CLI);
+    the web app awaits ``aexecute`` on its own event loop and passes a shared ``limiter``."""
+
+    @abstractmethod
+    async def aexecute(self, task: PipelineTask, limiter: asyncio.Semaphore | None = None) -> None: ...
+
+    async def aclose(self) -> None:
+        """Async counterpart of ``close`` for use inside a running event loop."""
+
+
 class Pipeline:
     def __init__(self):
         self.steps: list[PipelineStep] = []
@@ -98,6 +110,14 @@ class Pipeline:
     def close(self, only: list[str] | None = None) -> None:
         for step in self.steps:
             if only is None or step.name in only:
+                step.close()
+
+    async def aclose(self) -> None:
+        """``close`` from inside a running event loop (async steps release their clients there)."""
+        for step in self.steps:
+            if isinstance(step, AsyncPipelineStep):
+                await step.aclose()
+            else:
                 step.close()
 
     def __enter__(self) -> Pipeline:
@@ -120,7 +140,24 @@ class Pipeline:
             extra={"pdf": pdf, "page_filter": task.pages, "steps": step_names},
         )
         doc_start = time.perf_counter()
-        for step in selected:
+        self.run_steps(task, selected)
+        result = collect_result(task)
+        duration_ms = round((time.perf_counter() - doc_start) * 1000)
+        log.info(
+            "Pipeline finished for %s: %d page(s) complete in %d ms",
+            pdf,
+            len(result.pages),
+            duration_ms,
+            extra={"pdf": pdf, "pages_complete": len(result.pages), "duration_ms": duration_ms},
+        )
+        return result
+
+    @staticmethod
+    def run_steps(task: PipelineTask, steps: list[PipelineStep]) -> None:
+        """Run ``steps`` in order (sync), logging the duration of each."""
+        task.output_directory.mkdir(parents=True, exist_ok=True)
+        pdf = task.input_pdf.name
+        for step in steps:
             step_start = time.perf_counter()
             step.execute(task)
             duration_ms = round((time.perf_counter() - step_start) * 1000)
@@ -132,16 +169,6 @@ class Pipeline:
                 duration_ms,
                 extra={"pdf": pdf, "step": step.name, "step_class": type(step).__name__, "duration_ms": duration_ms},
             )
-        result = collect_result(task)
-        duration_ms = round((time.perf_counter() - doc_start) * 1000)
-        log.info(
-            "Pipeline finished for %s: %d page(s) complete in %d ms",
-            pdf,
-            len(result.pages),
-            duration_ms,
-            extra={"pdf": pdf, "pages_complete": len(result.pages), "duration_ms": duration_ms},
-        )
-        return result
 
     # backwards compatible name
     run_from_task = run

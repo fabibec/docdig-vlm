@@ -5,7 +5,7 @@ PDF → page images → table crop + row geometry (+ orientation fix) → LLM ta
 
 ```
 backend/pipeline   standalone extraction pipeline (CLI, no web dependencies)
-backend/api        FastAPI app: upload, process pool, review API, WebSocket, serves the SPA
+backend/api        FastAPI app: upload, in-process pipeline runner, review API, WebSocket, serves the SPA
 frontend           Angular SPA
 benchmark          runs models and scores them against hand-made reference CSVs
 tests              pytest suite (pipeline + API)
@@ -112,7 +112,7 @@ cd frontend && pnpm lint             # Biome lint + format check (biome.json); l
 `tests/conftest.py` sets safe defaults before anything is imported: a dummy `LLM_BASE_URL`/`LLM_API_KEY`
 and a temporary `WEB_DATA_DIR`, so the tests never touch `data/` or a real LLM. The API tests in `tests/api/`
 run the FastAPI app with a fresh SQLite file and artifact folder per test (`api` fixture in
-`tests/api/conftest.py`). The process pool is never started: `processor.enqueue` only records doc ids. Insert
+`tests/api/conftest.py`). The processor is never started: `processor.enqueue` only records doc ids. Insert
 test data with the `factory` fixture (`tests/api/helpers.py`). Files are split by area: `test_batches.py`,
 `test_docs.py`, `test_review.py`, `test_flags.py`, `test_processing.py`, `test_realtime.py`, `test_db.py`.
 

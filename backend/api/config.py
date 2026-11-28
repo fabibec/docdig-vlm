@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from pydantic import Field, model_validator
@@ -19,7 +20,9 @@ class Settings(BaseSettings):
     data_dir: Path = DATA_DIR
     db_path: Path = Field(default_factory=lambda d: d["data_dir"] / "state" / "app.db")
     frontend_dir: Path = PROJECT_ROOT / "frontend" / "dist" / "browser"
-    pool_size: int = 2  # parallel documents (processes)
+    # In-process concurrency (see backend/api/processing.py).
+    cpu_concurrency: int = Field(default_factory=lambda: os.cpu_count() or 4, ge=1, le=256)  # raw + cropped
+    llm_concurrency: int = Field(default=16, ge=1, le=1024)  # LLM requests in flight, over all docs
     max_upload_mb: int = 200  # per file
 
     @model_validator(mode="after")

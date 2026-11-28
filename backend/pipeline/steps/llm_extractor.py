@@ -14,7 +14,7 @@ from pydantic import FilePath, ValidationError
 from tabulate import tabulate
 
 from backend.pipeline.models.llm_responses import ExtractionResult, PageTable, TableRow
-from backend.pipeline.models.pipeline_parts import PipelineStep, PipelineTask, page_stem
+from backend.pipeline.models.pipeline_parts import AsyncPipelineStep, PipelineTask, page_stem
 from backend.pipeline.settings import settings
 
 log = logging.getLogger(__name__)
@@ -51,10 +51,10 @@ def estimate_cost(provider_id: str, model_ref: str, input_tokens: int, output_to
 
 
 class LlmRefusal(RuntimeError):
-    """The model refused to answer; raised instead of exiting so pool workers survive."""
+    """The model refused to answer; raised instead of exiting so the caller can mark the doc as failed."""
 
 
-class LlmExtractor(PipelineStep):
+class LlmExtractor(AsyncPipelineStep):
     """Step 3: ``cropped/pNNN.jpg`` -> ``processed/pNNN.json`` (ExtractionResult) + ``.md``."""
 
     name = "processed"
@@ -62,7 +62,7 @@ class LlmExtractor(PipelineStep):
     def setup(self):
         ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
-        self.runner = asyncio.Runner()
+        self._runner: asyncio.Runner | None = None  # sync execute() only; the web app awaits aexecute()
         self.client = AsyncOpenAI(
             base_url=str(settings.llm_api_url),
             api_key=settings.llm_api_key,
@@ -80,8 +80,16 @@ class LlmExtractor(PipelineStep):
             self.prompt = f.read()
 
     def close(self):
-        self.runner.run(self.client.close())
-        self.runner.close()
+        """Sync close (CLI). Inside a running event loop use ``aclose`` instead."""
+        runner = self._runner or asyncio.Runner()
+        try:
+            runner.run(self.client.close())
+        finally:
+            runner.close()
+            self._runner = None
+
+    async def aclose(self):
+        await self.client.close()
 
     @staticmethod
     def _encode_image(path, mime="image/jpeg", detail="high"):
@@ -141,8 +149,8 @@ class LlmExtractor(PipelineStep):
             estimated_cost=estimate_cost(self.provider_id, self.model_ref, input_tokens, output_tokens, ctx),
         )
 
-    async def _run_all(self, task: PipelineTask, nums: list[int]):
-        sem = asyncio.Semaphore(self.concurrency)
+    async def _run_all(self, task: PipelineTask, nums: list[int], limiter: asyncio.Semaphore | None = None):
+        sem = limiter or asyncio.Semaphore(self.concurrency)
         in_dir, out_dir = task.step_dir("cropped"), task.step_dir(self.name)
         done = 0
 
@@ -179,6 +187,13 @@ class LlmExtractor(PipelineStep):
 
         await asyncio.gather(*(bounded(n) for n in nums))
 
-    def execute(self, task: PipelineTask):
+    async def aexecute(self, task: PipelineTask, limiter: asyncio.Semaphore | None = None):
+        """Async variant of ``execute``. ``limiter`` bounds concurrent requests; pass one semaphore to share the
+        limit across documents (default: a fresh one with ``STEP_CONCURRENCY`` slots)."""
         task.step_dir(self.name).mkdir(parents=True, exist_ok=True)
-        self.runner.run(self._run_all(task, task.page_nums("cropped")))
+        await self._run_all(task, task.page_nums("cropped"), limiter)
+
+    def execute(self, task: PipelineTask):
+        if self._runner is None:
+            self._runner = asyncio.Runner()
+        self._runner.run(self.aexecute(task))

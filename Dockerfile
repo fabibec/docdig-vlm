@@ -49,5 +49,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
 
-# 1 Granian worker on purpose: the process pool inside the app does the parallel work.
+# 1 Granian worker on purpose: the app is the only DB writer and runs the pipeline itself (bounded asyncio tasks).
 CMD ["granian", "--interface", "asgi", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--loop", "uvloop", "backend.api.app:app"]

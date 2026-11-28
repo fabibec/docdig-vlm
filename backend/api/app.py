@@ -2,7 +2,7 @@
 
 Run (dev):  uv run granian --interface asgi --reload backend.api.app:app
 Run (prod): granian --interface asgi --host 0.0.0.0 --port 8000 --workers 1 backend.api.app:app
-Keep 1 Granian worker: the process pool inside the app provides the parallelism.
+Keep 1 Granian worker: the app is the only DB writer and runs the pipeline itself (bounded asyncio tasks).
 """
 
 import logging
@@ -28,10 +28,11 @@ access_log = logging.getLogger("backend.api.access")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.info(
-        "starting: data_dir=%s db=%s pool_size=%d log_file=%s log_level=%s",
+        "starting: data_dir=%s db=%s cpu_concurrency=%d llm_concurrency=%d log_file=%s log_level=%s",
         settings.data_dir,
         settings.db_path,
-        settings.pool_size,
+        settings.cpu_concurrency,
+        settings.llm_concurrency,
         log_settings.file or "-",
         log_settings.level,
     )
