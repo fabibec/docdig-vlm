@@ -170,6 +170,36 @@ describe('Realtime', () => {
     expect(FakeWebSocket.instances.length).toBe(4);
   });
 
+  it('emits reconnected$ when the socket is back after a drop, not on the first connect', () => {
+    const seen: number[] = [];
+    rt.reconnected$.subscribe(() => seen.push(1));
+    last().open();
+    expect(seen).toEqual([]);
+    last().drop();
+    vi.advanceTimersByTime(1000);
+    last().open();
+    expect(seen).toEqual([1]);
+  });
+
+  it('reconnectNow skips the backoff and ignores the replaced socket', () => {
+    last().open();
+    last().drop();
+    const before = FakeWebSocket.instances.length;
+    rt.reconnectNow();
+    expect(FakeWebSocket.instances.length).toBe(before + 1);
+    // the backoff timer of the dropped socket does not open another one
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances.length).toBe(before + 1);
+    last().open();
+    expect(rt.connected()).toBe(true);
+  });
+
+  it('reconnectNow does nothing while connected', () => {
+    last().open();
+    rt.reconnectNow();
+    expect(FakeWebSocket.instances.length).toBe(1);
+  });
+
   it('closes the socket and stops reconnecting when destroyed', () => {
     const ws = last();
     TestBed.resetTestingModule();

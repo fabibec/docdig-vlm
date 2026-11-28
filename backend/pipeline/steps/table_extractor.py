@@ -193,7 +193,10 @@ class TableExtractor(PipelineStep):
             outlines_dir.mkdir(parents=True, exist_ok=True)
 
         h_img, w_img = img.shape[:2]
+        raw_size = (w_img, h_img)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        # raw -> deskewed image pixels; stays the identity if the page is not deskewed
+        M_rot = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
 
         # Deskew
         h_lines, v_lines, _ = TableExtractor.get_grid_masks(gray)
@@ -322,6 +325,8 @@ class TableExtractor(PipelineStep):
             header=(lines[0], lines[1]),
             row_bounds=list(pairwise(lines[1:])),
             col_bounds=[x - x1 for x in valid_col_centers],
+            raw_transform=TableExtractor.cropped_to_raw(M_rot, x1, y1),
+            raw_size=raw_size,
         )
         (output_dir / f"{img_path.stem}.geom.json").write_text(geometry.model_dump_json(indent=2), encoding="utf-8")
         log.debug(
@@ -355,6 +360,18 @@ class TableExtractor(PipelineStep):
             cv2.imwrite(str(grid_dir / f"{img_path.stem}.jpg"), vis)
 
         return geometry
+
+    @staticmethod
+    def cropped_to_raw(m_rot: np.ndarray, x1: int, y1: int) -> tuple[float, float, float, float, float, float]:
+        """Cropped -> raw pixels as an SVG matrix: shift by the crop origin, then undo the deskew rotation."""
+        inv = cv2.invertAffineTransform(m_rot)
+        e = inv[0, 0] * x1 + inv[0, 1] * y1 + inv[0, 2]
+        f = inv[1, 0] * x1 + inv[1, 1] * y1 + inv[1, 2]
+
+        def r(v: float) -> float:
+            return round(float(v), 6)
+
+        return r(inv[0, 0]), r(inv[1, 0]), r(inv[0, 1]), r(inv[1, 1]), r(e), r(f)
 
     def __init__(self, draw_rows: bool = False):
         self.draw_rows = draw_rows

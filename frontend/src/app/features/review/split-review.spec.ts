@@ -34,6 +34,7 @@ function rows(num: number, corrected: ColumnKey[] = []): PageRows {
     height: 30,
     columns: COLUMNS,
     column_x,
+    raw: null,
     rows: [
       {
         idx: 1,
@@ -128,6 +129,29 @@ describe('SplitReview', () => {
     );
     expect(cell(1, 'species').value).toBe('Amsl');
     expect(cell(2, 'species').value).toBe('Kohlmeise');
+  });
+
+  it('switches the image between the original scan and the table', () => {
+    const seg = (label: string) =>
+      [...el().querySelectorAll<HTMLButtonElement>('app-segmented button')].find(
+        (b) => b.textContent?.trim() === t(label),
+      )!;
+    expect(seg('viewer.frameTable').getAttribute('aria-pressed')).toBe('true');
+    seg('viewer.frameOriginal').click();
+    fixture.detectChanges();
+    expect(el().querySelector('img')!.getAttribute('src')).toBe(
+      '/api/docs/d1/artifacts/raw/page/1',
+    );
+    expect(seg('viewer.frameOriginal').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('paints the same states onto the image as into the table', () => {
+    const rects = [...el().querySelectorAll('svg[data-overlay] rect')].map((r) =>
+      r.getAttribute('data-state'),
+    );
+    expect(rects).toContain('open');
+    expect(rects).toContain('resolved');
+    expect(rects).toContain('edited');
   });
 
   it('colours open flags amber, resolved flags green and corrected cells blue', () => {

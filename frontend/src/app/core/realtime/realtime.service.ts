@@ -7,6 +7,8 @@ import type { Progress, ServerEvent } from '../api/api.types';
 @Injectable({ providedIn: 'root' })
 export class Realtime {
   readonly events$ = new Subject<ServerEvent>();
+  /** Fires when the socket is back after a drop: events may have been missed, so pages refetch. */
+  readonly reconnected$ = new Subject<void>();
   readonly pending = signal({ files_left: 0, flags_left: 0 });
   readonly connected = signal(false);
   /** Latest processing progress per doc slug (cleared when the doc leaves `processing`). */
@@ -16,6 +18,7 @@ export class Realtime {
   private retry = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private stopped = false;
+  private wasConnected = false;
 
   constructor() {
     this.connect();
@@ -33,14 +36,28 @@ export class Realtime {
     ws.onopen = () => {
       this.retry = 0;
       this.connected.set(true);
+      if (this.wasConnected) this.reconnected$.next();
+      this.wasConnected = true;
     };
     ws.onmessage = (msg) => this.handle(JSON.parse(msg.data) as ServerEvent);
     ws.onclose = () => {
+      if (this.ws !== ws) return; // replaced by reconnectNow()
       this.connected.set(false);
       if (this.stopped) return;
       const delay = Math.min(30_000, 1000 * 2 ** this.retry++);
       this.timer = setTimeout(() => this.connect(), delay);
     };
+  }
+
+  /** Skip the backoff and try again now (retry button, browser back online). */
+  reconnectNow(): void {
+    if (this.stopped || this.connected()) return;
+    clearTimeout(this.timer);
+    this.retry = 0;
+    const old = this.ws;
+    this.ws = undefined;
+    old?.close();
+    this.connect();
   }
 
   private handle(ev: ServerEvent): void {

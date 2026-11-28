@@ -14,6 +14,7 @@ from backend.api.enums import COLUMN_GRID_SPAN, COLUMNS, ArtifactState, ColumnKe
 from backend.api.hub import hub
 from backend.api.models import Doc, Flag, Page, Row, pk
 from backend.api.queries import batch_outs, doc_events, doc_out, get_doc, refresh_doc_flags
+from backend.api.raw_frame import raw_frame
 from backend.api.schemas import (
     BatchEvent,
     DocDetail,
@@ -147,6 +148,7 @@ async def page_rows(slug: str, num: int, session: AsyncSession = Depends(get_ses
         columns=COLUMNS,
         column_x=_column_x(page),
         rows=[_row_out(r) for r in await _rows(session, page)],
+        raw=await raw_frame(session, doc, page),
     )
 
 

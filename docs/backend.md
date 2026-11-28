@@ -99,6 +99,9 @@ includes it):
 - `header`: (y0, y1) of the header row
 - `row_bounds[n-1]`: (y0, y1) of data row *n*
 - `col_bounds`: x of every vertical grid line (12 lines for the 11 printed columns)
+- `raw_transform`: maps cropped pixels to pixels of the original page (`raw/pNNN.jpg`), as an SVG matrix
+  `(a, b, c, d, e, f)`. It adds the crop offset back and undoes the deskew rotation. `raw_size` is the size of the
+  original image. Both are `None` in geometry files written before this existed.
 
 Lines closer than 0.75 × the median row height are dropped (`drop_spurious_lines`). This catches crossed-out rows and underlined handwriting.
 
@@ -186,6 +189,11 @@ flowchart LR
 - **Batch deletion is soft:** `DELETE /batches/{slug}` sets `Batch.deleted_at` and cancels in-flight OpenAI batch jobs. Deleted batches disappear from every listing, the review queue and the doc routes (404), but their files stay on disk and the DB rows remain.
 - **Renaming:** a batch rename only changes `Batch.name` (the slug stays). A doc rename changes `Doc.filename` and renames the input PDF on disk; `.pdf` is appended if missing and the name must be unique within the batch (409). Docs that are `queued` or `processing` can't be renamed (409), because the worker reads the input file.
 - `PageRows.column_x` maps each column key to its x-range in the cropped image (`additional_remark` spans the last 3 printed columns). See `COLUMN_GRID_SPAN` in `enums.py`.
+- `PageRows.raw` tells the frontend where the table lies on the original page, so highlights can be drawn there too.
+  Pages processed before migration `0003` have no transform yet. The first `GET …/rows` for such a page runs the
+  table detection again on the stored original image (CPU only, no LLM, in a temp dir; `raw_frame.py`). The result
+  is saved only if the detected crop has the stored width and height (±2 px). Otherwise `raw` stays `null`, the
+  original is shown without highlights, and the page is not tried again until the next restart.
 
 ### Flags
 
@@ -215,7 +223,7 @@ All routes are under `/api`. OpenAPI is at `/docs` and `/openapi.json`. The WS e
 | GET | `/docs/{slug}` · `/docs/{slug}/flags?open=` | `DocDetail` · `list[FlagOut]` |
 | PATCH | `/docs/{slug}` (body `DocUpdate`) | `DocOut` · 409 name taken or doc still processing · 422 invalid name |
 | GET | `/docs/{slug}/file` | the uploaded PDF (`inline`) |
-| GET | `/docs/{slug}/page/{num}/rows` | `PageRows` · 404 if the page is not processed |
+| GET | `/docs/{slug}/page/{num}/rows` | `PageRows` · 404 if the page is not processed · may backfill `raw` (see above) |
 | POST | `/docs/{slug}/page/{num}/rows/{idx}/resolve` (body `RowUpdate`) | `ResolveOut` |
 | POST | `/docs/{slug}/page/{num}/resolve` (body `PageUpdate`) | `ResolveOut` |
 | POST | `/docs/{slug}/flags` (body `FlagCreate`) | 201 `FlagChangeOut` · 404 unknown row · 409 doc not processed |
@@ -255,12 +263,13 @@ Responses:
 | `PageInfo` | `num`, `open_flags`, `page_confidence?` |
 | `DocDetail` | `DocOut` + `batch_name`, `pages: PageInfo[]`, `artifact_url` (template with `{state}`, `{num}`) |
 | `RowOut` | `idx` (1-based), `y0`, `y1` (px in the cropped image), `values: {ColumnKey: str}` (effective), `corrected: ColumnKey[]` |
-| `PageRows` | `num`, `width`, `height` (cropped image), `columns: ColumnKey[]`, `column_x: {ColumnKey: [x0, x1]}`, `rows: RowOut[]` |
+| `PageRows` | `num`, `width`, `height` (cropped image), `columns: ColumnKey[]`, `column_x: {ColumnKey: [x0, x1]}`, `rows: RowOut[]`, `raw: RawFrame?` |
+| `RawFrame` | `width`, `height` (original image), `transform: [a, b, c, d, e, f]` (cropped → original pixels, SVG matrix) |
 | `FlagOut` | `id`, `page`, `row`, `column?`, `source`, `severity`, `code?`, `params: {str: str\|float}`, `message`, `suggestion?`, `confidence?`, `resolved` |
 | `ResolveOut` | `doc: DocOut`, `resolved_flag_ids: int[]` |
 | `FlagChangeOut` | `doc: DocOut`, `flags: FlagOut[]` (created / reopened; empty on delete) |
 | `DuplicateFiles` (409) | `detail: "duplicate_files"`, `filenames: str[]` |
-| `ReviewItem` | `slug`, `batch_slug`, `filename`, `open_flags` |
+| `ReviewItem` | `slug`, `batch_slug`, `batch_name`, `filename`, `open_flags` |
 | `ReviewQueue` | `scope: all\|batch\|doc`, `files_left`, `flags_left`, `docs: ReviewItem[]` (oldest batch first, then filename) |
 | `Health` | `status: "ok"` |
 
@@ -292,6 +301,7 @@ SQLite (WAL) at `WEB_DB_PATH`. The schema is managed with **Alembic** (`backend/
   stay, and the columns and indexes added later (`batch.deleted_at`, `doc.total_cost` with the backfill from
   `cost_per_page`, `page.estimated_cost`) are created if missing.
 - `0002` adds `batch.processing_mode` (existing batches: `realtime`) and `openai_batch_jobs`.
+- `0003` adds `page.raw_transform`, `raw_width`, `raw_height` (existing pages: `NULL`, filled in on first read).
 - **Changing the schema:** edit `models.py`, then generate a revision and review it (SQLite: `batch_alter_table`):
   ```bash
   uv run alembic -c backend/api/migrations/alembic.ini revision --autogenerate -m "add x"
@@ -306,7 +316,7 @@ Paths are stored relative to the artifact root.
 |---|---|
 | `Batch` | `id`, `slug` (unique), `name`, `owner?`, `created_at`, `deleted_at?` (soft delete), `processing_mode` |
 | `Doc` | `id`, `slug` (unique), `batch_id`, `filename` (unique per batch), `status`, `num_pages?`, `open_flags` (denormalised), `error?`, `total_cost?`, `created_at`, `updated_at` |
-| `Page` | `id`, `doc_id`, `num` (unique per doc), `width`, `height`, `col_bounds: int[]` (JSON), `page_confidence?`, `estimated_cost?` |
+| `Page` | `id`, `doc_id`, `num` (unique per doc), `width`, `height`, `col_bounds: int[]` (JSON), `page_confidence?`, `estimated_cost?`, `raw_transform?: float[6]` (JSON), `raw_width?`, `raw_height?` |
 | `Row` | `id`, `page_id`, `idx` (unique per page), `y0`, `y1`, `values` (JSON, machine), `corrections` (JSON, human) |
 | `Flag` | `id`, `doc_id`, `page_num`, `row_idx`, `column?`, `source`, `severity`, `code?`, `params` (JSON), `message`, `suggestion?`, `confidence?`, `resolved` |
 | `openai_batch_jobs` | `openai_batch_id` (PK), `batch_id`, `input_file_id`, `output_file_id?`, `error_file_id?`, `status`, `total_requests`, `completed_requests`, `failed_requests`, `custom_ids` (JSON, the pages in this job), `page_errors` (JSON, `custom_id` → reason), `error?`, `collected_at?` (results persisted), `created_at`, `updated_at` |

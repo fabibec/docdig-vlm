@@ -210,3 +210,50 @@ class TestGroupCellSpans:
 def test_span_name():
     assert TableExtractor.span_name("p001", "row", 3, 3) == "p001_row03.jpg"
     assert TableExtractor.span_name("p001", "col", 1, 4) == "p001_col01-04.jpg"
+
+
+def _to_raw(geom: PageGeometry, x: float, y: float) -> tuple[float, float]:
+    assert geom.raw_transform is not None
+    a, b, c, d, e, f = geom.raw_transform
+    return a * x + c * y + e, b * x + d * y + f
+
+
+def test_raw_transform_is_the_crop_offset_without_skew(form_page, tmp_path):
+    img_path, xs, ys = form_page
+    geom = TableExtractor.extract_printed_table(img_path, tmp_path / "cropped")
+
+    assert geom.raw_size == (1500, 2000)
+    assert geom.raw_transform is not None
+    a, b, c, d, e, f = geom.raw_transform
+    assert (a, b, c, d) == (1.0, 0.0, 0.0, 1.0)
+    assert close(int(e), xs[0] - 8) and close(int(f), ys[0] - 8)
+
+
+def test_raw_transform_maps_cropped_grid_back_onto_a_skewed_scan(tmp_path):
+    img, xs, ys = draw_form(rows=12, row_h=60)
+    h, w = img.shape[:2]
+    rot = cv2.getRotationMatrix2D((w / 2, h / 2), 1.5, 1.0)
+    skewed = cv2.warpAffine(img, rot, (w, h), flags=cv2.INTER_CUBIC, borderValue=(255, 255, 255))
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    cv2.imwrite(str(raw / "p001.jpg"), skewed)
+
+    geom = TableExtractor.extract_printed_table(raw / "p001.jpg", tmp_path / "cropped")
+
+    assert geom.skew_angle != 0.0
+    # the four outer grid corners of the crop land on the drawn corners as rotated into the scan
+    for cx, cy, px, py in [
+        (geom.col_bounds[0], geom.header[0], xs[0], ys[0]),
+        (geom.col_bounds[-1], geom.header[0], xs[-1], ys[0]),
+        (geom.col_bounds[0], geom.row_bounds[-1][1], xs[0], ys[-1]),
+        (geom.col_bounds[-1], geom.row_bounds[-1][1], xs[-1], ys[-1]),
+    ]:
+        ex, ey = rot @ np.array([px, py, 1.0])
+        rx, ry = _to_raw(geom, cx, cy)
+        assert abs(rx - ex) <= 2 * TOL and abs(ry - ey) <= 2 * TOL, ((rx, ry), (ex, ey))
+
+
+def test_geometry_without_raw_transform_still_loads():
+    old = '{"width": 10, "height": 10, "header": [0, 1], "row_bounds": [], "col_bounds": [0, 10]}'
+    geom = PageGeometry.model_validate_json(old)
+    assert geom.raw_transform is None and geom.raw_size is None

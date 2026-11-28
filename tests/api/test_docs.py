@@ -1,10 +1,16 @@
 """/api/docs/{slug}: detail, flags, rows, resolve, notes, undo, rename, file + artifacts."""
 
+import cv2
+import numpy as np
 import pytest
 
-from backend.api.enums import ColumnKey, DocStatus, FlagSource
+from backend.api import raw_frame
+from backend.api.enums import ArtifactState, ColumnKey, DocStatus, FlagSource
 from backend.api.models import Flag, Row
+from backend.api.storage import store
+from backend.pipeline.steps import TableExtractor
 from tests.api.helpers import empty_values, pdf_bytes
+from tests.pipeline.helpers import draw_form
 
 # ---------- detail / flags / rows ----------
 
@@ -94,6 +100,68 @@ def test_page_rows_of_unprocessed_page_is_404(api, factory):
     res = api.client.get(f"/api/docs/{doc.slug}/page/1/rows")
     assert res.status_code == 404
     assert res.json()["detail"] == "page not processed"
+
+
+def test_page_rows_returns_the_stored_raw_frame(api, factory):
+    doc = factory.doc(factory.batch(), status=DocStatus.done)
+    factory.page(doc, raw_transform=[1.0, 0.0, 0.0, 1.0, 92.0, 142.0], raw_width=1500, raw_height=2000)
+    body = api.client.get(f"/api/docs/{doc.slug}/page/1/rows").json()
+    assert body["raw"] == {"width": 1500, "height": 2000, "transform": [1.0, 0.0, 0.0, 1.0, 92.0, 142.0]}
+
+
+def _raw_path(batch, doc):
+    return store.artifact(f"{batch.slug}/{doc.slug}", ArtifactState.raw, 1, ".jpg")
+
+
+def _raw_scan(batch, doc):
+    img, _, _ = draw_form(rows=12, row_h=60)
+    path = _raw_path(batch, doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(path), img)
+    return TableExtractor.extract_printed_table(path, path.parent.parent / "tmp-geom")
+
+
+def test_page_rows_backfills_the_raw_frame_of_old_pages_once(api, factory, monkeypatch):
+    batch = factory.batch()
+    doc = factory.doc(batch, status=DocStatus.done)
+    geom = _raw_scan(batch, doc)
+    factory.page(doc, width=geom.width, height=geom.height)
+    calls = []
+    real = raw_frame.detect_raw_frame
+    monkeypatch.setattr(raw_frame, "detect_raw_frame", lambda *a: calls.append(a) or real(*a))
+
+    first = api.client.get(f"/api/docs/{doc.slug}/page/1/rows").json()
+    second = api.client.get(f"/api/docs/{doc.slug}/page/1/rows").json()
+
+    assert first["raw"] == {"width": 1500, "height": 2000, "transform": list(geom.raw_transform or ())}
+    assert second["raw"] == first["raw"]
+    assert len(calls) == 1  # persisted, not recomputed
+
+
+def test_page_rows_skips_backfill_when_the_detected_crop_does_not_match(api, factory):
+    batch = factory.batch()
+    doc = factory.doc(batch, status=DocStatus.done)
+    geom = _raw_scan(batch, doc)
+    factory.page(doc, width=geom.width + 40, height=geom.height)
+    assert api.client.get(f"/api/docs/{doc.slug}/page/1/rows").json()["raw"] is None
+
+
+def test_page_rows_without_raw_image_has_no_raw_frame(api, factory):
+    doc = factory.doc(factory.batch(), status=DocStatus.done)
+    factory.page(doc)
+    res = api.client.get(f"/api/docs/{doc.slug}/page/1/rows")
+    assert res.status_code == 200
+    assert res.json()["raw"] is None
+
+
+def test_page_rows_skips_backfill_for_a_page_without_table(api, factory):
+    batch = factory.batch()
+    doc = factory.doc(batch, status=DocStatus.done)
+    path = _raw_path(batch, doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(path), np.full((400, 300, 3), 255, np.uint8))
+    factory.page(doc)
+    assert api.client.get(f"/api/docs/{doc.slug}/page/1/rows").json()["raw"] is None
 
 
 # ---------- resolve ----------

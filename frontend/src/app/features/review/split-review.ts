@@ -29,13 +29,24 @@ import {
   type PageRows,
 } from '../../core/api/api.types';
 import { I18n, TPipe } from '../../core/i18n/i18n';
+import {
+  CELL_CLASS,
+  type CellState,
+  type CellStateInput,
+  cellFlags,
+  cellKey,
+  cellRects,
+  cellState,
+  type PageDraft,
+} from '../../shared/ui/cell-state';
+import { type CellRef, type ImageFrame, PageImage } from '../../shared/ui/page-image';
 import { pageOptions } from '../../shared/ui/pipeline-viewer';
 import { SecondScreen, SecondScreenSlot } from '../../shared/ui/second-screen';
+import { type Segment, Segmented } from '../../shared/ui/segmented';
 import { SelectMenu } from '../../shared/ui/select-menu';
 import { flagText } from './record-editor';
 
-export type PageDraft = Record<number, Partial<Record<ColumnKey, string>>>;
-export type CellState = 'default' | 'yellow' | 'green' | 'blue';
+export type { PageDraft } from '../../shared/ui/cell-state';
 
 const SPLIT_ONE = {
   host: 'flex flex-col xl:min-h-0 xl:flex-1',
@@ -52,23 +63,18 @@ const SPLIT_TWO = {
   table: 'max-h-none min-h-0',
 };
 
-interface RectBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
 /**
  * Side-by-side split view for reviewing an entire page:
- * - Slim top bar: Save & next, Skip on the left; back-to-columns button (lucideColumns) and page selector on the right.
- * - Left pane: Cropped table image with SVG highlights (yellow = open flag, green = resolved flag, blue = user edited).
+ * - Slim top bar: Save & next, Skip on the left; Original | Table switch, two-screen and back-to-columns buttons
+ *   and the page selector on the right.
+ * - Left pane: original scan or cropped table (pan + zoom) with the cell highlights
+ *   (amber = open flag, green = resolved flag, blue = user edited).
  * - Right pane: Editable rendered markdown table with hover tooltips on flagged cells and inline editing.
  *   In two-screen mode it moves to the second screen and the image takes the full width.
  */
 @Component({
   selector: 'app-split-review',
-  imports: [TPipe, NgIcon, SecondScreenSlot, SelectMenu],
+  imports: [TPipe, NgIcon, SecondScreenSlot, SelectMenu, PageImage, Segmented],
   providers: [
     provideIcons({
       lucideColumns,
@@ -83,10 +89,10 @@ interface RectBox {
   template: `
     <!-- Slim Top Bar -->
     <div class="card mb-3 flex shrink-0 flex-wrap items-center gap-2 px-3 py-1.5">
-      <button type="button" class="btn-primary py-1.5" [disabled]="busy()" (click)="requestSave()">
+      <button type="button" class="btn-primary" [disabled]="busy()" (click)="requestSave()">
         {{ 'review.save' | t }}
       </button>
-      <button type="button" class="btn-outline py-1.5" [disabled]="busy()" (click)="skipPage()">
+      <button type="button" class="btn-outline" [disabled]="busy()" (click)="skipPage()">
         {{ 'review.skip' | t }}
       </button>
 
@@ -109,12 +115,13 @@ interface RectBox {
       }
 
       <div class="ml-auto flex items-center gap-2">
+        <app-segmented [options]="frames" [(value)]="frame" label="viewer.steps" />
         @let ssLabel = (screen.isOpen() ? 'review.oneScreen' : 'review.secondScreen') | t;
-        <button type="button" class="btn-outline px-2.5 py-1.5" (click)="screen.toggle()"
+        <button type="button" class="btn-outline w-8 px-0" (click)="screen.toggle()"
                 [attr.aria-label]="ssLabel" [attr.title]="ssLabel" [attr.aria-pressed]="screen.isOpen()">
           <ng-icon [name]="screen.isOpen() ? 'lucideScreenShareOff' : 'lucideScreenShare'" size="1.1rem" />
         </button>
-        <button type="button" class="btn-outline px-2.5 py-1.5" (click)="closeSplit.emit()"
+        <button type="button" class="btn-outline w-8 px-0" (click)="closeSplit.emit()"
                 [attr.aria-label]="'review.columnView' | t" [attr.title]="'review.columnView' | t">
           <ng-icon name="lucideColumns" size="1.1rem" />
         </button>
@@ -131,33 +138,9 @@ interface RectBox {
     <div class="grid gap-4" [class]="l.grid">
       <!-- Left: Cropped table image -->
       <section class="card flex min-w-0 flex-col p-3" [class]="l.pane">
-        <div #frame class="viewer-frame overscroll-contain" [class]="l.frame">
-          <!-- eslint-disable-next-line @angular-eslint/template/click-events-have-key-events, @angular-eslint/template/interactive-supports-focus -->
-          <div class="relative cursor-crosshair" (click)="imageClick($event)">
-            <img class="block w-full" [src]="api.artifactUrl(slug(), 'cropped', page())" alt="" />
-            @if (rows(); as r) {
-              <svg class="pointer-events-none absolute inset-0 h-full w-full" [attr.viewBox]="'0 0 ' + r.width + ' ' + r.height"
-                   preserveAspectRatio="none">
-                @for (c of yellowRects(); track $index) {
-                  <rect [attr.x]="c.x" [attr.y]="c.y" [attr.width]="c.w" [attr.height]="c.h"
-                        class="fill-amber-400/25 stroke-amber-600" stroke-width="3" />
-                }
-                @for (c of greenRects(); track $index) {
-                  <rect [attr.x]="c.x" [attr.y]="c.y" [attr.width]="c.w" [attr.height]="c.h"
-                        class="fill-emerald-400/25 stroke-emerald-600" stroke-width="3" />
-                }
-                @for (c of blueRects(); track $index) {
-                  <rect [attr.x]="c.x" [attr.y]="c.y" [attr.width]="c.w" [attr.height]="c.h"
-                        class="fill-sky-400/25 stroke-sky-600" stroke-width="3" />
-                }
-                @if (activeRowRect(); as s) {
-                  <rect [attr.x]="s.x" [attr.y]="s.y" [attr.width]="s.w" [attr.height]="s.h"
-                        class="fill-sky-400/10 stroke-sky-600" stroke-width="4" />
-                }
-              </svg>
-            }
-          </div>
-        </div>
+        <app-page-image [src]="api.artifactUrl(slug(), frame(), page())" [frame]="frame()" [rows]="rows()"
+                        [rects]="rects()" [activeRow]="activeRow()" [interactive]="true" [frameClass]="l.frame"
+                        (cellClick)="focusCell($event)" />
       </section>
 
       <!-- Right: Interactive Rendered Markdown Table -->
@@ -183,7 +166,7 @@ interface RectBox {
                       @let cFlags = cellFlags(row.idx, c);
                       @let val = cellValue(row.idx, c);
                       <td class="group relative p-0 align-middle transition-colors"
-                          [class]="cellClass(state) + ' ' + colWidthClass(c)">
+                          [class]="cellClass[state] + ' ' + colWidthClass(c)" [attr.data-state]="state">
                         <div class="inline-grid w-full items-center">
                           <span class="invisible col-start-1 row-start-1 whitespace-pre px-2 py-1.5 text-sm" aria-hidden="true">{{ val || ' ' }}&#8203;</span>
                           <input [id]="'split-cell-' + row.idx + '-' + c"
@@ -205,7 +188,7 @@ interface RectBox {
                                     <span class="mr-1 rounded bg-muted px-1 py-0.5 text-[0.65rem] uppercase tracking-wide">{{ 'source.' + f.source | t }}</span>
                                     {{ text(f) }}
                                   </p>
-                                  @if (state === 'yellow') {
+                                  @if (state === 'open') {
                                     <button type="button"
                                             class="inline-flex size-5 shrink-0 items-center justify-center rounded bg-emerald-600 text-white hover:bg-emerald-700"
                                             [attr.title]="'review.resolveCell' | t"
@@ -264,6 +247,13 @@ export class SplitReview {
   skip = output<void>();
 
   protected columns = COLUMNS;
+  protected readonly cellClass = CELL_CLASS;
+  protected readonly frames: Segment<ImageFrame>[] = [
+    { value: 'raw', label: 'viewer.frameOriginal' },
+    { value: 'cropped', label: 'viewer.frameTable' },
+  ];
+  /** Which image the left pane shows. */
+  protected readonly frame = signal<ImageFrame>('cropped');
   /** Like ReviewPage: two screens fill each window from md; the table on the second screen always fills it. */
   protected readonly layout = computed(() => (this.screen.isOpen() ? SPLIT_TWO : SPLIT_ONE));
   protected readonly pageOptions = computed(() => pageOptions(this.pages()));
@@ -273,7 +263,6 @@ export class SplitReview {
   protected readonly activeRow = signal<number | null>(null);
   protected readonly confirmWarn = signal(false);
 
-  private readonly frame = viewChild<ElementRef<HTMLElement>>('frame');
   private readonly tableWrap = viewChild<ElementRef<HTMLElement>>('tableWrap');
 
   /** Flags on the current page. */
@@ -289,19 +278,16 @@ export class SplitReview {
     }).length;
   });
 
-  protected readonly activeRowRect = computed<RectBox | null>(() => {
-    const r = this.rows(),
-      sel = this.activeRow();
-    const row = sel === null ? undefined : r?.rows.find((x) => x.idx === sel);
-    if (!r || !row) return null;
-    const x0 = r.column_x.ring_no[0],
-      x1 = r.column_x.additional_remark[1];
-    return { x: x0, y: row.y0, w: x1 - x0, h: row.y1 - row.y0 };
+  private readonly stateInput = computed<CellStateInput | null>(() => {
+    const r = this.rows();
+    return r
+      ? { rows: r, flags: this.pageFlags(), draft: this.draft(), confirmed: this.resolvedKeys() }
+      : null;
   });
-
-  protected readonly yellowRects = computed(() => this.rectsByState('yellow'));
-  protected readonly greenRects = computed(() => this.rectsByState('green'));
-  protected readonly blueRects = computed(() => this.rectsByState('blue'));
+  protected readonly rects = computed(() => {
+    const input = this.stateInput();
+    return input ? cellRects(input) : [];
+  });
 
   constructor() {
     // Reset local draft & warning when switching page or document.
@@ -312,43 +298,10 @@ export class SplitReview {
       this.resolvedKeys.set(new Set());
       this.confirmWarn.set(false);
     });
-
-    // Scroll the cropped image when activeRow changes.
-    effect(() => {
-      const rect = this.activeRowRect(),
-        frame = this.frame()?.nativeElement,
-        r = this.rows();
-      if (!rect || !frame || !r) return;
-      const img = frame.querySelector('img');
-      const scroll = () => {
-        const scale = (img?.clientHeight ?? 0) / r.height;
-        if (scale)
-          frame.scrollTo({ top: rect.y * scale - frame.clientHeight / 3, behavior: 'smooth' });
-      };
-      if (img?.complete) scroll();
-      else img?.addEventListener('load', scroll, { once: true });
-    });
-  }
-
-  private rectsByState(target: CellState): RectBox[] {
-    const r = this.rows();
-    if (!r) return [];
-    const out: RectBox[] = [];
-    for (const row of r.rows) {
-      for (const col of COLUMNS) {
-        if (this.cellState(row.idx, col) === target) {
-          const [x0, x1] = r.column_x[col];
-          out.push({ x: x0, y: row.y0, w: x1 - x0, h: row.y1 - row.y0 });
-        }
-      }
-    }
-    return out;
   }
 
   protected cellFlags(rowIdx: number, col: ColumnKey): FlagOut[] {
-    return this.pageFlags().filter(
-      (f) => f.row === rowIdx && (f.column === col || f.column === null),
-    );
+    return cellFlags(this.pageFlags(), rowIdx, col);
   }
 
   protected cellValue(rowIdx: number, col: ColumnKey): string {
@@ -358,35 +311,8 @@ export class SplitReview {
   }
 
   protected cellState(rowIdx: number, col: ColumnKey): CellState {
-    const cFlags = this.cellFlags(rowIdx, col);
-    const key = `${rowIdx}:${col}`;
-    const locallyResolved = this.resolvedKeys().has(key);
-    const row = this.rows()?.rows.find((r) => r.idx === rowIdx);
-    const dVal = this.draft()[rowIdx]?.[col];
-    const hasDraftChange =
-      dVal !== undefined && row !== undefined && dVal.trim() !== (row.values[col] ?? '');
-    const wasCorrected = row?.corrected.includes(col) ?? false;
-
-    if (cFlags.length > 0) {
-      const allBackendResolved = cFlags.every((f) => f.resolved);
-      if (allBackendResolved || locallyResolved || hasDraftChange) return 'green';
-      return 'yellow';
-    }
-    if (hasDraftChange || wasCorrected) return 'blue';
-    return 'default';
-  }
-
-  protected cellClass(state: CellState): string {
-    switch (state) {
-      case 'yellow':
-        return 'bg-amber-100 shadow-[inset_0_-2px_#b9770e] dark:bg-amber-900/40';
-      case 'green':
-        return 'bg-emerald-100 shadow-[inset_0_-2px_#10b981] dark:bg-emerald-900/40';
-      case 'blue':
-        return 'bg-sky-100 shadow-[inset_0_-2px_#0284c7] dark:bg-sky-900/40';
-      default:
-        return 'hover:bg-muted/50';
-    }
+    const input = this.stateInput();
+    return input ? cellState(input, rowIdx, col) : 'none';
   }
 
   protected colWidthClass(col: ColumnKey): string {
@@ -442,7 +368,7 @@ export class SplitReview {
   protected markResolved(rowIdx: number, col: ColumnKey): void {
     this.resolvedKeys.update((set) => {
       const next = new Set(set);
-      next.add(`${rowIdx}:${col}`);
+      next.add(cellKey(rowIdx, col));
       return next;
     });
     if (this.unresolvedCount() === 0) {
@@ -455,18 +381,12 @@ export class SplitReview {
     this.markResolved(rowIdx, col);
   }
 
-  protected imageClick(ev: MouseEvent): void {
-    const r = this.rows(),
-      el = ev.currentTarget as HTMLElement;
-    if (!r || !el.clientWidth) return;
-    const x = (ev.offsetX / el.clientWidth) * r.width,
-      y = (ev.offsetY / el.clientHeight) * r.height;
-    const row = r.rows.find((x0) => y >= x0.y0 && y < x0.y1);
-    if (!row) return;
-    const col = COLUMNS.find((c) => x >= r.column_x[c][0] && x < r.column_x[c][1]) ?? COLUMNS[0];
-    this.activeRow.set(row.idx);
+  /** A click on the image focuses that cell in the table (first column for a click on the row number). */
+  protected focusCell(cell: CellRef): void {
+    const col = cell.column ?? COLUMNS[0];
+    this.activeRow.set(cell.row);
     const inputEl = this.tableWrap()?.nativeElement.querySelector<HTMLInputElement>(
-      `#split-cell-${row.idx}-${col}`,
+      `#split-cell-${cell.row}-${col}`,
     );
     inputEl?.focus();
     inputEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });

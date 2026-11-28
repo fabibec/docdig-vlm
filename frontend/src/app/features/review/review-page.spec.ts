@@ -28,6 +28,7 @@ import { ReviewPage } from './review-page';
 
 class MockRealtime {
   readonly events$ = new Subject<ServerEvent>();
+  readonly reconnected$ = new Subject<void>();
   readonly pending = signal({ files_left: 0, flags_left: 0 });
   readonly connected = signal(true);
   readonly progress = signal<Record<string, Progress>>({});
@@ -71,11 +72,18 @@ interface Write {
 class FakeBackend {
   docs: Record<
     string,
-    { filename: string; pages: number; flags: FlagOut[]; rows: Record<number, RowOut[]> }
+    {
+      filename: string;
+      pages: number;
+      flags: FlagOut[];
+      rows: Record<number, RowOut[]>;
+      batch?: string;
+    }
   > = {};
   reads: string[] = [];
   writes: Write[] = [];
   failWrites = false;
+  raw: PageRows['raw'] = null;
   private nextId = 100;
 
   open(slug: string) {
@@ -97,16 +105,21 @@ class FakeBackend {
     };
   }
 
-  queue(doc?: string): ReviewQueue {
-    const slugs = doc ? [doc] : Object.keys(this.docs).filter((s) => this.open(s).length);
+  queue(doc?: string, batch?: string): ReviewQueue {
+    const slugs = doc
+      ? [doc]
+      : Object.keys(this.docs).filter(
+          (s) => this.open(s).length && (!batch || (this.docs[s].batch ?? 'b1') === batch),
+        );
     const docs = slugs.map((s) => ({
       slug: s,
-      batch_slug: 'b1',
+      batch_slug: this.docs[s].batch ?? 'b1',
+      batch_name: `Batch ${(this.docs[s].batch ?? 'b1').slice(1)}`,
       filename: this.docs[s].filename,
       open_flags: this.open(s).length,
     }));
     return {
-      scope: doc ? 'doc' : 'all',
+      scope: doc ? 'doc' : batch ? 'batch' : 'all',
       docs,
       files_left: docs.filter((d) => d.open_flags).length,
       flags_left: docs.reduce((n, d) => n + d.open_flags, 0),
@@ -128,7 +141,16 @@ class FakeBackend {
       COLUMNS.map((c, i) => [c, [i * 10, i * 10 + 10]]),
     ) as Record<ColumnKey, [number, number]>;
     const rows = this.docs[slug].rows[page] ?? [];
-    return { num: page, width: 90, height: rows.length * 10, columns: COLUMNS, column_x, rows };
+    const raw = this.raw;
+    return {
+      num: page,
+      width: 90,
+      height: rows.length * 10,
+      columns: COLUMNS,
+      column_x,
+      rows,
+      raw,
+    };
   }
 
   private applyValues(slug: string, page: number, idx: number, values: Values) {
@@ -159,7 +181,9 @@ class FakeBackend {
       }
     }
     if (method === 'GET' && (m = url.match(/^\/api\/review(?:\?(doc|batch)=(.+))?$/))) {
-      return req.flush(this.queue(m[1] === 'doc' ? m[2] : undefined));
+      return req.flush(
+        this.queue(m[1] === 'doc' ? m[2] : undefined, m[1] === 'batch' ? m[2] : undefined),
+      );
     }
     if (method === 'GET' && (m = url.match(/^\/api\/docs\/([^/]+)$/)))
       return req.flush(this.detail(m[1]));
@@ -236,6 +260,10 @@ describe('ReviewPage', () => {
       .querySelector(`button[role="combobox"][aria-label="${t('review.file')}"]`)
       ?.closest('app-select-menu') ?? null;
   const fileOptions = () => menuOptions(fileSelect()!);
+  const batchSelect = () =>
+    el()
+      .querySelector(`button[role="combobox"][aria-label="${t('review.batch')}"]`)
+      ?.closest('app-select-menu') ?? null;
   const pageSelect = (root: ParentNode) => root.querySelector('app-select-menu')!;
   /** app-select-menu dropdowns: current value, options (opens the menu) and picking one. */
   const menuValue = (m: Element) => m.getAttribute('data-value');
@@ -382,10 +410,28 @@ describe('ReviewPage', () => {
       expect(editorHeading()).toBe(`${t('review.page', { n: 1 })} · ${t('review.row', { n: 3 })}`);
     });
 
-    it('limits the queue to one batch', async () => {
+    it('picks the batch first, then a file of that batch', async () => {
+      server.docs['d2'].batch = 'b2';
+      await start();
+      expect(menuOptions(batchSelect()!).map((o) => o.textContent?.trim())).toEqual([
+        'Batch 1 (4)',
+        'Batch 2 (1)',
+      ]);
+      expect(menuValue(batchSelect()!)).toBe('b1');
+      expect(fileOptions().map((o) => o.textContent?.trim())).toEqual(['scan1.pdf (4)']);
+
+      choose(batchSelect()!, 'b2');
+      await settle();
+      expect(menuValue(fileSelect()!)).toBe('d2');
+      expect(fileOptions().map((o) => o.textContent?.trim())).toEqual(['scan2.pdf (1)']);
+      expect(editorHeading()).toBe(`${t('review.page', { n: 1 })} · ${t('review.row', { n: 3 })}`);
+    });
+
+    it('limits the queue to one batch, without a batch selector', async () => {
       await start({ batchSlug: 'b1' });
       expect(server.reads[0]).toBe('/api/review?batch=b1');
       expect(fileSelect()).toBeTruthy();
+      expect(batchSelect()).toBeNull();
     });
 
     it('shows the filename instead of a selector in file scope', async () => {
@@ -585,9 +631,7 @@ describe('ReviewPage', () => {
       await start();
       buttonByText(t('review.addNote'), editor())!.click();
       fixture.detectChanges();
-      const select = editor().querySelector<HTMLSelectElement>('form select')!;
-      select.value = 'ring_no';
-      select.dispatchEvent(new Event('change'));
+      choose(editor().querySelector('form app-select-menu')!, 'ring_no');
       const textarea = editor().querySelector<HTMLTextAreaElement>('textarea[placeholder]')!;
       type(textarea as unknown as HTMLInputElement, 'Ring looks off');
       editor().querySelector('form')!.dispatchEvent(new Event('submit'));
@@ -654,6 +698,66 @@ describe('ReviewPage', () => {
       expect(field('species').value).toBe('Sp4');
     });
 
+    it('colours cells like the split view: open flags amber, edits green or blue', async () => {
+      await start(); // row 2 of page 1 is selected
+      const viewer = el().querySelector('app-pipeline-viewer')!;
+      buttonByText(t('viewer.result'), viewer)!.click();
+      fixture.detectChanges();
+      const state = (rowNo: number, c: ColumnKey) => {
+        const tr = [...viewer.querySelectorAll('tbody tr')].find(
+          (r) => r.querySelector('td')?.textContent?.trim() === String(rowNo),
+        )!;
+        return tr.querySelectorAll('td')[COLUMNS.indexOf(c) + 1].getAttribute('data-state');
+      };
+      expect(state(2, 'species')).toBe('open');
+      expect(state(5, 'age')).toBe('open'); // a whole-row note covers every cell
+      expect(state(2, 'age')).toBe('none');
+
+      type(field('species'), 'Amsel');
+      type(field('age'), '3');
+      expect(state(2, 'species')).toBe('resolved');
+      expect(state(2, 'age')).toBe('edited');
+    });
+
+    it('highlights the cells on the original scan when the table was located on it', async () => {
+      server.raw = { width: 300, height: 400, transform: [1, 0, 0, 1, 20, 30] };
+      await start();
+      const viewer = el().querySelector('app-pipeline-viewer')!;
+      buttonByText(t('viewer.original'), viewer)!.click();
+      fixture.detectChanges();
+      expect(viewer.querySelector('img')!.getAttribute('src')).toContain('/raw/');
+      const overlay = viewer.querySelector('svg[data-overlay]')!;
+      expect(overlay.getAttribute('viewBox')).toBe('0 0 300 400');
+      expect(overlay.querySelector('g')!.getAttribute('transform')).toBe('matrix(1 0 0 1 20 30)');
+      expect(overlay.querySelectorAll('rect[data-state="open"]').length).toBeGreaterThan(0);
+    });
+
+    it('picking a record keeps the original open; from the result table it switches to step 2', async () => {
+      await start();
+      const viewer = el().querySelector('app-pipeline-viewer')!;
+      const pressed = () =>
+        viewer.querySelector('app-segmented button[aria-pressed="true"]')!.textContent!.trim();
+      buttonByText(t('viewer.original'), viewer)!.click();
+      fixture.detectChanges();
+      recordButton(5).click();
+      fixture.detectChanges();
+      expect(pressed()).toBe(t('viewer.original'));
+
+      buttonByText(t('viewer.result'), viewer)!.click();
+      fixture.detectChanges();
+      recordButton(2).click();
+      fixture.detectChanges();
+      expect(pressed()).toBe(t('viewer.table'));
+    });
+
+    it('the original has no highlights when the table was not located on it', async () => {
+      await start();
+      const viewer = el().querySelector('app-pipeline-viewer')!;
+      buttonByText(t('viewer.original'), viewer)!.click();
+      fixture.detectChanges();
+      expect(viewer.querySelector('svg[data-overlay]')).toBeNull();
+    });
+
     it('shows unsaved edits in the result table', async () => {
       await start();
       const viewer = el().querySelector('app-pipeline-viewer')!;
@@ -661,6 +765,15 @@ describe('ReviewPage', () => {
       type(field('species'), 'Live edit');
       expect(viewer.querySelector('tbody')!.textContent).toContain('Live edit');
     });
+  });
+
+  it('refetches the queue and the open file after the live connection came back', async () => {
+    await start();
+    server.reads = [];
+    rt.reconnected$.next();
+    await settle();
+    expect(server.reads.some((u) => u.startsWith('/api/review'))).toBe(true);
+    expect(server.reads.some((u) => u.includes('/flags'))).toBe(true);
   });
 
   describe('split view', () => {

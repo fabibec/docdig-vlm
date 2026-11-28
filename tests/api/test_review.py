@@ -34,6 +34,7 @@ def test_review_queue_all_orders_oldest_batch_then_filename(api, factory):
     assert body["docs"][0] == {
         "slug": docs["older/m"].slug,
         "batch_slug": "older",
+        "batch_name": "Older",
         "filename": "m.pdf",
         "open_flags": 4,
     }

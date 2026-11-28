@@ -42,6 +42,7 @@ src/app/
     api/api.types.ts         TS mirror of backend/api/schemas.py (keep in sync by hand)
     api/api.service.ts       Api: URL helpers for httpResource / <img>, plus the write calls
     realtime/                Realtime: one WebSocket to /api/ws, reconnect with backoff
+    net/                     Connection: offline / server-down state + HTTP interceptor
     i18n/                    I18n service + `t` pipe; de.ts (source), fr.ts, en.ts
     theme/                   Theme: system | light | dark
     auth/                    no-op interceptor + guard (Nextcloud login later)
@@ -50,7 +51,8 @@ src/app/
     batches/                 batches-page, batch-card, upload-dialog
     review/                  review-page, record-editor, split-review
     document/                document-page
-  shared/ui/                 pipeline-viewer, second-screen, select-menu, paginator, status-badge, empty-state, file-size pipe, markdown
+  shared/ui/                 pipeline-viewer, page-image (+ zoom maths), cell-state, segmented, second-screen, select-menu,
+                             paginator, status-badge, empty-state, file-size pipe, markdown
   shared/core, shared/utils  existing zard code (untouched)
 ```
 
@@ -58,6 +60,8 @@ Conventions:
 - Components are `OnPush` and keep state in signals.
 - Reads go through `httpResource(() => url)`. A resource whose URL function returns `undefined` stays idle; `reload()` refetches. Check `hasValue()` before calling `value()` (calling `value()` in the error state throws).
 - Writes go through `Api` and return Observables.
+- Controls share one height: `.btn-primary`, `.btn-outline`, `.input` (and so `app-select-menu`) and `app-segmented` are `h-8`. Icon-only buttons are `btn-outline w-8 px-0`.
+- No native `<select>`: use `app-select-menu` (a native one moved into the second-screen window does not open in Firefox).
 
 ## Routes
 
@@ -77,6 +81,7 @@ Route params arrive as component inputs (`withComponentInputBinding`).
 - Logo plus "DocDig", linking to `/`.
 - *Review queue* link with a live `flags_left` badge (from the `review.pending` WS event).
 - Language select (de/fr/en) and theme select.
+- **Connection banner** (`layout/connection-banner.ts`, below the top bar): "Offline" while the browser is offline, or "Server not reachable, retrying …" with *Retry now* (see [Realtime](#realtime)).
 
 ### Batches (`/`)
 - **Batch card:** name (links to the batch's review queue), creation time, file count, per-status badges, and open flags.
@@ -107,7 +112,8 @@ Layout:
 - `md` (tablet): records and editor stacked on the left, viewer on the right. The page scrolls normally.
 
 **Header:**
-- A file selector in batch/all scope, or the filename in file scope.
+- All scope: a batch selector (`name (open flags)`), then a file selector with the files of that batch. Picking a batch opens its first file.
+- Batch scope: the file selector only. File scope: the filename.
 - `files_left` / `flags_left`, with singular/plural text.
 
 **Records list:** the open flags of the current file, grouped by `(page, row)` into *records* and listed per page.
@@ -124,20 +130,34 @@ Layout:
 - ***Save & next*** sends the changed cells (`POST …/rows/{idx}/resolve`), which resolves every open flag of that row, then moves to the next record. After the last record of a file, the queue continues with the next file.
 - ***Skip*** moves to the next record without saving.
 
+**Cell colours** (`shared/ui/cell-state.ts`), the same in the column view, the split view and on both images:
+amber = open flag, green = flag resolved (or answered by an edit), blue = edited without a flag. A flag without a
+column covers its whole row. The selected row gets a blue frame on the images.
+
+**Images** (`shared/ui/page-image.ts`), used for the original and the table, in the column and the split view:
+- Floating controls at the bottom right (card colours, so they follow light/dark mode): reset (fit to width), zoom in, zoom out.
+- Zooming out stops once the whole image is in view (fit to width, or to height for a page taller than the frame); zooming in stops at 8×.
+- Drag pans (the cursor turns into a grabbing hand as soon as the button is down). Ctrl/⌘ + wheel or a pinch zooms at the pointer. The wheel scrolls the image, and the page once the
+  image is at its edge. With the image focused: + / − zoom, 0 resets, arrow keys pan.
+- A click without moving picks the cell under the pointer. On the original the click is mapped back through
+  `PageRows.raw.transform`. Without a transform (table not found on the original) the original has no highlights
+  and is not clickable.
+- Image and highlights share one transformed layer, so highlights stay on their cells at every zoom.
+- A new selected row is panned to a third of the frame height, keeping the zoom. Until you pan or zoom yourself, the
+  image also keeps the row there when the frame is resized (e.g. while the second-screen window opens).
+
 **Pipeline viewer** (`shared/ui/pipeline-viewer.ts`):
-- A step toggle (1 Original · 2 Table detection · 3 Result) with a page selector next to it.
-- **Step 2:** the cropped table image with an SVG overlay, drawn from `PageRows.column_x` × `RowOut.y0/y1`.
-  - Flagged cells are amber and the selected row is blue.
-  - The view scrolls to the selected row.
-- **Step 3:** *Rendered | Markdown* (with a copy button).
-  - Unsaved edits are merged into the rows passed to the viewer, so step 3 updates while you type.
-- **Selecting:** choosing a record jumps to its page and to step 2.
-- **Picking any row** (`interactive` input): a click on a row in step 2 (click position mapped through the geometry) or a cell in step 3 opens that row in the editor, even when it has no flag.
+- A step switch (1 Original · 2 Table detection · 3 Result) with a page selector next to it.
+- **Steps 1 and 2:** the original page or the cropped table, each with the cell highlights.
+- **Step 3:** *Rendered | Markdown* (with a copy button). The rendered table uses the cell colours.
+  - Unsaved edits (`draft` input) are shown on top of the rows, so step 3 and the colours update while you type.
+- **Selecting:** choosing a record jumps to its page. From step 3 it switches to step 2; on the original it stays there.
+- **Picking any row** (`interactive` input): a click on a cell in step 1 or 2 or in the step 3 table opens that row in the editor, even when it has no flag.
   - The clicked column is preselected for a new note.
   - You can correct values there or add a note.
 - **Split View toggle:** in `ReviewPage`, a button (`lucideSquareSplitHorizontal`) immediately to the left of the page selector switches the 3-column layout to `SplitReview` (`features/review/split-review.ts`):
   - **Slim top bar** (below the persistent Review Header): *Save & next* and *Skip* on the left; the two-screen button, the back-to-columns button (`lucideColumns`) and the page selector on the right.
-  - **Left pane:** cropped table image with SVG highlights (amber = open flag, green = resolved flag, blue = user-edited cell).
+  - **Left pane:** the original page or the cropped table (*Original | Cropped* switch in the top bar), with zoom and the cell highlights. A click focuses that cell in the table.
   - **Right pane:** interactive rendered table with hover tooltips on flagged cells (showing the error/uncertainty message, confidence, clickable suggestion, and a resolve button) and inline editing. Resolved flags turn green; any other edited cells turn blue.
   - **Save & next** resolves and saves the whole page at once (showing a confirmation warning if any flags on the page have not been resolved yet).
 
@@ -180,6 +200,13 @@ Layout:
 - `events$`: every server event (`doc.status`, `batch.created`, `batch.updated`, `batch.deleted`, `review.pending`).
 - `pending`: latest `{files_left, flags_left}`. The server also sends this on connect.
 - `progress`: per doc slug `{step, page, pages}` while the doc is `processing`.
+- `reconnected$`: fires when the socket is back after a drop. Pages refetch what they show (batches, an expanded batch card, the review queue and file, the document page), because events may have been missed.
+- `reconnectNow()`: skips the backoff (*Retry now*, browser back online).
+
+`Connection` (`core/net/connection.ts`, root service) decides when to show the connection banner:
+- `offline`: from the browser's `online` / `offline` events. Going online reconnects the socket at once.
+- `serverDown`: the socket has been down for more than 3 s, or the last HTTP request got no response (status 0) or a 502 / 503 / 504 (`connectionInterceptor`). Any other HTTP response or a reconnected socket clears it.
+- Failed reads show "server not reachable" or "server error" as the error text (`errorKey`). The document page shows "not found" only for a 404.
 
 ## i18n
 

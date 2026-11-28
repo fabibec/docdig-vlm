@@ -6,6 +6,7 @@ import { debounceTime, filter } from 'rxjs';
 import { Api } from '../../core/api/api.service';
 import type { BatchOut, Paginated } from '../../core/api/api.types';
 import { TPipe } from '../../core/i18n/i18n';
+import { errorKey } from '../../core/net/connection';
 import { Realtime } from '../../core/realtime/realtime.service';
 import { EmptyState } from '../../shared/ui/empty-state';
 import { Paginator } from '../../shared/ui/paginator';
@@ -35,7 +36,7 @@ const PAGE_SIZE = 10;
         }
         <app-paginator class="mt-3 block" [page]="page()" [size]="size" [total]="data.total" (pageChange)="page.set($event)" />
       } @else if (batches.error()) {
-        <app-empty-state icon="lucideTriangleAlert" [title]="'common.error' | t">
+        <app-empty-state icon="lucideTriangleAlert" [title]="'common.error' | t" [text]="errorKey(batches.error()) | t">
           <button class="btn-outline" (click)="batches.reload()">{{ 'common.retry' | t }}</button>
         </app-empty-state>
       } @else {
@@ -57,7 +58,13 @@ export class BatchesPage {
     this.api.batchesUrl(this.page(), PAGE_SIZE),
   );
 
+  protected readonly errorKey = errorKey;
+
   constructor() {
+    // Missed events while the socket was down: refetch.
+    inject(Realtime)
+      .reconnected$.pipe(takeUntilDestroyed(inject(DestroyRef)))
+      .subscribe(() => this.batches.reload());
     // New batches / status counts: refetch the current page (debounced, events come in bursts).
     inject(Realtime)
       .events$.pipe(

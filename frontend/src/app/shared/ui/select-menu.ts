@@ -33,7 +33,7 @@ let nextId = 0;
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'relative inline-block min-w-0', '[attr.data-value]': 'value()' },
   template: `
-    <button type="button" role="combobox" class="input flex w-auto max-w-full items-center gap-2 py-1 text-left"
+    <button type="button" role="combobox" class="input flex w-auto max-w-full items-center gap-2 text-left"
             [class]="buttonClass()"
             aria-haspopup="listbox" [attr.aria-label]="label()" [attr.title]="label()"
             [attr.aria-expanded]="open()" [attr.aria-controls]="id + '-list'"

@@ -250,6 +250,9 @@ class Processor:
                     col_bounds=g.col_bounds,
                     page_confidence=pr.table.page_confidence,
                     estimated_cost=pr.estimated_cost,
+                    raw_transform=list(g.raw_transform) if g.raw_transform else None,
+                    raw_width=g.raw_size[0] if g.raw_size else None,
+                    raw_height=g.raw_size[1] if g.raw_size else None,
                 )
                 if pr.estimated_cost is not None:
                     page_costs.append(pr.estimated_cost)

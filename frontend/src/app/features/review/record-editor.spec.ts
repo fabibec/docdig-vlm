@@ -192,13 +192,19 @@ describe('RecordEditor', () => {
       return el().querySelector<HTMLTextAreaElement>('form textarea[placeholder]')!;
     }
 
+    /** Picks a column in the note's select menu ('' = whole row). */
+    function chooseColumn(value: string) {
+      el().querySelector<HTMLButtonElement>('form app-select-menu button')!.click();
+      fixture.detectChanges();
+      el().querySelector<HTMLElement>(`form [role="option"][data-value="${value}"]`)!.click();
+      fixture.detectChanges();
+    }
+
     it('emits the note for the chosen column and closes the form', () => {
       const added = vi.fn<(n: NoteDraft) => void>();
       editor.addNote.subscribe(added);
       const textarea = openForm();
-      const select = el().querySelector<HTMLSelectElement>('form select')!;
-      select.value = 'ring_no';
-      select.dispatchEvent(new Event('change'));
+      chooseColumn('ring_no');
       textarea.value = '  Ring looks off  ';
       textarea.dispatchEvent(new Event('input'));
       fixture.detectChanges();
@@ -215,11 +221,9 @@ describe('RecordEditor', () => {
       editor.addNote.subscribe(added);
       fixture.componentRef.setInput('noteColumn', 'date');
       const textarea = openForm();
-      expect(el().querySelector<HTMLSelectElement>('form select')!.value).toBe('date');
+      expect(el().querySelector('form app-select-menu')!.getAttribute('data-value')).toBe('date');
 
-      const select = el().querySelector<HTMLSelectElement>('form select')!;
-      select.value = '';
-      select.dispatchEvent(new Event('change'));
+      chooseColumn('');
       textarea.value = 'whole row';
       textarea.dispatchEvent(new Event('input'));
       el().querySelector('form')!.dispatchEvent(new Event('submit'));

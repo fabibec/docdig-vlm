@@ -98,6 +98,15 @@ export interface PageRows {
   columns: ColumnKey[];
   column_x: Record<ColumnKey, [number, number]>;
   rows: RowOut[];
+  /** Where the cropped table lies on the original page; null if it could not be located. */
+  raw: RawFrame | null;
+}
+
+export interface RawFrame {
+  width: number;
+  height: number;
+  /** cropped -> raw pixels as an SVG matrix (a, b, c, d, e, f) */
+  transform: [number, number, number, number, number, number];
 }
 
 export interface FlagOut {
@@ -145,6 +154,7 @@ export interface DuplicateFiles {
 export interface ReviewItem {
   slug: string;
   batch_slug: string;
+  batch_name: string;
   filename: string;
   open_flags: number;
 }

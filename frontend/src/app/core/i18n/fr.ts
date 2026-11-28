@@ -68,6 +68,7 @@ export const fr: Dictionary = {
   'upload.serverDuplicates': 'Noms de fichiers en double : {names}',
 
   'review.file': 'Fichier',
+  'review.batch': 'Lot',
   'review.fileLeftOne': 'fichier restant',
   'review.filesLeft': 'fichiers restants',
   'review.flagLeftOne': 'signalement restant',
@@ -122,6 +123,19 @@ export const fr: Dictionary = {
   'viewer.copied': 'Copié',
   'viewer.page': 'Page',
   'viewer.notReady': 'Pas encore de résultat pour cette page.',
+  'viewer.steps': 'Vue',
+  'viewer.frameOriginal': 'Original',
+  'viewer.frameTable': 'Recadré',
+  'viewer.zoomIn': 'Zoom avant',
+  'viewer.zoomOut': 'Zoom arrière',
+  'viewer.zoomReset': 'Réinitialiser le zoom',
+  'viewer.imageHint':
+    'Glisser pour déplacer l’image, Ctrl + molette pour zoomer, clic pour choisir une cellule',
+  'net.offline': 'Vous êtes hors ligne.',
+  'net.serverDown': 'Serveur injoignable, nouvelle tentative …',
+  'net.retryNow': 'Réessayer maintenant',
+  'net.unreachableText': 'Le serveur est injoignable. Vérifiez la connexion.',
+  'net.serverErrorText': 'Le serveur a répondu par une erreur.',
 
   'doc.batch': 'Lot',
   'doc.pages': '{n} pages',

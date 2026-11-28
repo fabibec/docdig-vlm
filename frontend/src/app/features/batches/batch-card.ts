@@ -218,14 +218,19 @@ export class BatchCard {
   );
 
   constructor() {
-    inject(Realtime)
-      .events$.pipe(
+    const rt = inject(Realtime),
+      destroyRef = inject(DestroyRef);
+    rt.reconnected$.pipe(takeUntilDestroyed(destroyRef)).subscribe(() => {
+      if (this.expanded()) this.docs.reload();
+    });
+    rt.events$
+      .pipe(
         filter(
           (e) =>
             e.type === 'doc.status' && e.doc.batch_slug === this.batch().slug && this.expanded(),
         ),
         debounceTime(300),
-        takeUntilDestroyed(inject(DestroyRef)),
+        takeUntilDestroyed(destroyRef),
       )
       .subscribe(() => this.docs.reload());
   }

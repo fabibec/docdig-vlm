@@ -18,6 +18,12 @@ class PageGeometry(BaseModel):
     header: tuple[int, int] = Field(description="y0, y1 of the header row")
     row_bounds: list[tuple[int, int]] = Field(description="y0, y1 per data row")
     col_bounds: list[int] = Field(description="x of every vertical grid line, left to right")
+    raw_transform: tuple[float, float, float, float, float, float] | None = Field(
+        default=None,
+        description="cropped -> raw image pixels as an SVG matrix (a, b, c, d, e, f): "
+        "x' = a*x + c*y + e, y' = b*x + d*y + f. Undoes the crop and the deskew. None for older geometry files.",
+    )
+    raw_size: tuple[int, int] | None = Field(default=None, description="width, height of the raw page image")
 
 
 class PageResult(BaseModel):

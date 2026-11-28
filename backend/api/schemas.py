@@ -93,6 +93,16 @@ class RowOut(BaseModel):
     corrected: list[ColumnKey]
 
 
+class RawFrame(BaseModel):
+    """Where the cropped table lies on the original page image."""
+
+    width: int = Field(description="raw image width (overlay viewBox)")
+    height: int
+    transform: tuple[float, float, float, float, float, float] = Field(
+        description="cropped -> raw pixels as an SVG matrix (a, b, c, d, e, f)"
+    )
+
+
 class PageRows(BaseModel):
     num: int
     width: int = Field(description="cropped image width (overlay viewBox)")
@@ -102,6 +112,7 @@ class PageRows(BaseModel):
         description="x0, x1 of every column in the cropped image; cell = column_x[c] × (y0, y1)"
     )
     rows: list[RowOut]
+    raw: RawFrame | None = Field(None, description="None if the table could not be located on the original page")
 
 
 class FlagOut(BaseModel):
@@ -165,6 +176,7 @@ class DuplicateFiles(BaseModel):
 class ReviewItem(BaseModel):
     slug: str
     batch_slug: str
+    batch_name: str
     filename: str
     open_flags: int
 

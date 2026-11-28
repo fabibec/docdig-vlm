@@ -62,6 +62,11 @@ class Page(SQLModel, table=True):
     col_bounds: list[int] = Field(default_factory=list, sa_column=Column(JSON))
     page_confidence: float | None = None
     estimated_cost: float | None = None
+    # cropped -> raw pixels (SVG matrix a, b, c, d, e, f) and the raw image size; None for pages processed before
+    # 0003 until the rows route backfills them (backend/api/raw_frame.py)
+    raw_transform: list[float] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    raw_width: int | None = None
+    raw_height: int | None = None
 
 
 class Row(SQLModel, table=True):

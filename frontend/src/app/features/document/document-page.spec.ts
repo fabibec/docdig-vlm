@@ -2,9 +2,11 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { COLUMNS, type ColumnKey, type DocDetail, type PageRows } from '../../core/api/api.types';
 import { I18n } from '../../core/i18n/i18n';
+import { Realtime } from '../../core/realtime/realtime.service';
 import { DocumentPage } from './document-page';
 
 function detail(over: Partial<DocDetail> = {}): DocDetail {
@@ -39,11 +41,17 @@ function rows(num: number): PageRows {
     height: 100,
     columns: COLUMNS,
     column_x,
+    raw: null,
     rows: [
       { idx: 1, y0: 0, y1: 10, values: { ...values, species: `Amsel p${num}` }, corrected: [] },
     ],
   };
 }
+
+class MockRealtime {
+  readonly reconnected$ = new Subject<void>();
+}
+const rt = new MockRealtime();
 
 describe('DocumentPage', () => {
   let fixture: ComponentFixture<DocumentPage>;
@@ -68,7 +76,12 @@ describe('DocumentPage', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [DocumentPage],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: Realtime, useValue: rt },
+      ],
     });
     const i18n = TestBed.inject(I18n);
     i18n.lang.set('en');
@@ -136,5 +149,32 @@ describe('DocumentPage', () => {
       .flush({ detail: 'not found' }, { status: 404, statusText: 'Not Found' });
     await render();
     expect(el().textContent).toContain(t('doc.notFound'));
+  });
+
+  it('tells a network error from "not found" and retries', async () => {
+    fixture.componentRef.setInput('docSlug', 'd1');
+    fixture.detectChanges();
+    http.expectOne('/api/docs/d1').error(new ProgressEvent('error'), { status: 0 });
+    http.expectOne('/api/docs/d1/page/1/rows').error(new ProgressEvent('error'), { status: 0 });
+    await render();
+    expect(el().textContent).not.toContain(t('doc.notFound'));
+    expect(el().textContent).toContain(t('net.unreachableText'));
+
+    [...el().querySelectorAll('button')]
+      .find((b) => b.textContent?.includes(t('common.retry')))!
+      .click();
+    fixture.detectChanges();
+    http.expectOne('/api/docs/d1').flush(detail());
+    await render();
+    expect(el().querySelector('h1')!.textContent).toContain('scan1.pdf');
+  });
+
+  it('refetches after the live connection came back', async () => {
+    await load(detail());
+    rt.reconnected$.next();
+    fixture.detectChanges();
+    http.expectOne('/api/docs/d1').flush(detail());
+    http.expectOne('/api/docs/d1/page/1/rows').flush(rows(1));
+    await render();
   });
 });

@@ -26,13 +26,15 @@ import type {
   ReviewQueue,
 } from '../../core/api/api.types';
 import { I18n, TPipe } from '../../core/i18n/i18n';
+import { errorKey } from '../../core/net/connection';
 import { Realtime } from '../../core/realtime/realtime.service';
+import type { PageDraft } from '../../shared/ui/cell-state';
 import { EmptyState } from '../../shared/ui/empty-state';
 import { type CellRef, PipelineViewer, type ViewerStep } from '../../shared/ui/pipeline-viewer';
 import { SecondScreen, SecondScreenSlot } from '../../shared/ui/second-screen';
 import { SelectMenu, type SelectOption } from '../../shared/ui/select-menu';
 import { flagText, type NoteDraft, RecordEditor, type ReviewRecord } from './record-editor';
-import { type PageDraft, SplitReview } from './split-review';
+import { SplitReview } from './split-review';
 
 type Draft = Partial<Record<ColumnKey, string>>;
 
@@ -98,6 +100,13 @@ const TWO_SCREENS = {
       } @else {
         <!-- page header: moves to the second screen together with the viewer / recognised table -->
         <div *appSecondScreen="'header'" class="mb-4 flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2">
+          @if (q.scope === 'all') {
+            <div class="flex min-w-0 items-center gap-2 text-sm">
+              <span class="text-muted-foreground">{{ 'review.batch' | t }}</span>
+              <app-select-menu class="max-w-[20rem]" [options]="batchOptions()" [value]="currentBatch()" (valueChange)="pickBatch($event)"
+                               [label]="'review.batch' | t" />
+            </div>
+          }
           @if (q.scope !== 'doc') {
             <div class="flex min-w-0 items-center gap-2 text-sm">
               <span class="text-muted-foreground">{{ 'review.file' | t }}</span>
@@ -131,7 +140,7 @@ const TWO_SCREENS = {
                 <div class="mb-2 flex items-center gap-2">
                   <h2 class="font-semibold">{{ 'review.records' | t }}</h2>
                   @if (two) {
-                    <button type="button" class="btn-outline ml-auto px-2 py-1" (click)="screen.close()"
+                    <button type="button" class="btn-outline ml-auto w-8 px-0" (click)="screen.close()"
                             [attr.aria-label]="'review.oneScreen' | t" [attr.title]="'review.oneScreen' | t">
                       <ng-icon name="lucideScreenShareOff" size="1rem" />
                     </button>
@@ -187,10 +196,11 @@ const TWO_SCREENS = {
             <!-- viewer -->
             <section *appSecondScreen="'main'" class="card flex min-h-0 min-w-0 flex-1 flex-col p-4">
               @if (detail.hasValue()) {
-                <app-pipeline-viewer [slug]="slug()!" [pages]="detail.value().pages" [rows]="viewRows()" [interactive]="true"
+                <app-pipeline-viewer [slug]="slug()!" [pages]="detail.value().pages" [rows]="rows.hasValue() ? rows.value() : null"
+                                     [interactive]="true" [flags]="flags.hasValue() ? flags.value() : []" [draft]="viewDraft()"
                                      [fill]="two ? 'always' : 'xl'"
                                      [selectedRow]="selected()?.page === page() ? selected()!.row : null"
-                                     [flagged]="flaggedCells()" [(page)]="page" [(step)]="step"
+                                     [(page)]="page" [(step)]="step"
                                      [secondScreen]="screen.isOpen()" (toggleSecondScreen)="screen.toggle()"
                                      (cellClick)="pick($event)" (openSplit)="splitMode.set(true)" />
               }
@@ -199,7 +209,7 @@ const TWO_SCREENS = {
         }
       }
     } @else if (queue.error()) {
-      <app-empty-state icon="lucideTriangleAlert" [title]="'common.error' | t">
+      <app-empty-state icon="lucideTriangleAlert" [title]="'common.error' | t" [text]="errorKey(queue.error()) | t">
         <button class="btn-outline" (click)="queue.reload()">{{ 'common.retry' | t }}</button>
       </app-empty-state>
     } @else {
@@ -227,6 +237,7 @@ export class ReviewPage {
   private i18n = inject(I18n);
   /** Two-screen mode: page header + viewer (or the split view's table) live in a popup window. */
   protected readonly screen = inject(SecondScreen);
+  protected readonly errorKey = errorKey;
 
   // route params (withComponentInputBinding)
   readonly batchSlug = input<string>();
@@ -251,13 +262,30 @@ export class ReviewPage {
    */
   protected readonly layout = computed(() => (this.screen.isOpen() ? TWO_SCREENS : ONE_SCREEN));
 
-  protected readonly fileOptions = computed<SelectOption<string>[]>(() =>
-    this.queue.hasValue()
-      ? this.queue
-          .value()
-          .docs.map((d) => ({ value: d.slug, label: `${d.filename} (${d.open_flags})` }))
-      : [],
-  );
+  /** Batch of the current file (the "all" scope picks the batch first, then a file of it). */
+  protected readonly currentBatch = computed(() => {
+    if (!this.queue.hasValue()) return null;
+    return this.queue.value().docs.find((d) => d.slug === this.slug())?.batch_slug ?? null;
+  });
+  /** Batches in queue order: "name (open flags)". */
+  protected readonly batchOptions = computed<SelectOption<string>[]>(() => {
+    const out = new Map<string, { name: string; flags: number }>();
+    for (const d of this.queue.hasValue() ? this.queue.value().docs : []) {
+      const b = out.get(d.batch_slug) ?? { name: d.batch_name, flags: 0 };
+      b.flags += d.open_flags;
+      out.set(d.batch_slug, b);
+    }
+    return [...out].map(([value, b]) => ({ value, label: `${b.name} (${b.flags})` }));
+  });
+  /** Files of the current batch ("all" scope) or of the whole queue. */
+  protected readonly fileOptions = computed<SelectOption<string>[]>(() => {
+    if (!this.queue.hasValue()) return [];
+    const q = this.queue.value(),
+      batch = this.currentBatch();
+    return q.docs
+      .filter((d) => q.scope !== 'all' || d.batch_slug === batch)
+      .map((d) => ({ value: d.slug, label: `${d.filename} (${d.open_flags})` }));
+  });
 
   protected detail = httpResource<DocDetail>(() =>
     this.slug() ? this.api.docUrl(this.slug()!) : undefined,
@@ -323,25 +351,12 @@ export class ReviewPage {
     ...this.draft(),
   }));
 
-  protected readonly viewRows = computed<PageRows | null>(() => {
-    if (!this.rows.hasValue()) return null;
-    const r = this.rows.value(),
-      sel = this.selected(),
+  /** Unsaved edits of the selected record as a page draft: coloured and shown live in the viewer. */
+  protected readonly viewDraft = computed<PageDraft>(() => {
+    const sel = this.selected(),
       draft = this.draft();
-    if (!sel || sel.page !== r.num || !Object.keys(draft).length) return r;
-    return {
-      ...r,
-      rows: r.rows.map((row) =>
-        row.idx === sel.row ? { ...row, values: { ...row.values, ...draft } } : row,
-      ),
-    };
+    return sel && sel.page === this.page() && Object.keys(draft).length ? { [sel.row]: draft } : {};
   });
-
-  protected readonly flaggedCells = computed<CellRef[]>(() =>
-    this.records()
-      .filter((r) => r.page === this.page())
-      .flatMap((r) => r.flags.map((f) => ({ row: f.row, column: f.column }))),
-  );
 
   constructor() {
     // Keep a valid selection: when records (re)load and nothing valid is selected, take the first one.
@@ -354,8 +369,14 @@ export class ReviewPage {
 
     // Live updates (other tabs, finished processing): refresh queue + current file.
     // Filter before debouncing, one stream per action: a burst must not drop the event we care about.
-    const events$ = inject(Realtime).events$,
+    const rt = inject(Realtime),
+      events$ = rt.events$,
       destroyRef = inject(DestroyRef);
+    // Missed events while the socket was down: refetch everything shown.
+    rt.reconnected$.pipe(takeUntilDestroyed(destroyRef)).subscribe(() => {
+      this.queue.reload();
+      if (!this.busy()) this.reloadDoc();
+    });
     events$
       .pipe(
         filter((e) => e.type === 'review.pending'),
@@ -378,6 +399,14 @@ export class ReviewPage {
     });
   }
 
+  /** Switch to the first file of another batch. */
+  protected pickBatch(batch: string | null): void {
+    const first = this.queue.hasValue()
+      ? this.queue.value().docs.find((d) => d.batch_slug === batch)
+      : undefined;
+    if (first) this.chosen.set(first.slug);
+  }
+
   protected select(r: ReviewRecord, column: ColumnKey | null = null): void {
     this.selectedKey.set(r.key);
     this.draft.set({});
@@ -385,7 +414,8 @@ export class ReviewPage {
     this.noteColumn.set(column);
     this.noteOpen.set(false);
     this.page.set(r.page);
-    this.step.set('cropped');
+    // Show the record on an image: the original stays if it is open, the result table switches to step 2.
+    if (this.step() === 'processed') this.step.set('cropped');
   }
 
   /** Click on any row/cell in the viewer: open its record, or an empty one for unflagged rows. */

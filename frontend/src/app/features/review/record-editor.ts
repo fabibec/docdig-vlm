@@ -13,6 +13,7 @@ import { lucidePlus, lucideTrash2 } from '@ng-icons/lucide';
 
 import { COLUMNS, type ColumnKey, type FlagOut } from '../../core/api/api.types';
 import { I18n, TPipe } from '../../core/i18n/i18n';
+import { SelectMenu, type SelectOption } from '../../shared/ui/select-menu';
 
 /** One table row (record) under review = all open flags sharing (page, row); may have none (row picked by hand). */
 export interface ReviewRecord {
@@ -46,7 +47,7 @@ const TONE = {
  */
 @Component({
   selector: 'app-record-editor',
-  imports: [TPipe, NgIcon],
+  imports: [TPipe, NgIcon, SelectMenu],
   providers: [provideIcons({ lucidePlus, lucideTrash2 })],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -94,15 +95,11 @@ const TONE = {
       @if (noteOpen()) {
         <form class="flex flex-col gap-2 rounded-md border border-sky-300 p-2 dark:border-sky-900"
               (submit)="$event.preventDefault(); submitNote()">
-          <label class="flex items-center gap-2 text-sm">
+          <div class="flex items-center gap-2 text-sm">
             <span class="text-muted-foreground">{{ 'review.noteColumn' | t }}</span>
-            <select class="input w-auto flex-1 py-1" (change)="noteColumn.set($any($event.target).value || null)">
-              <option value="" [selected]="noteColumn() === null">{{ 'review.wholeRow' | t }}</option>
-              @for (c of columns; track c) {
-                <option [value]="c" [selected]="noteColumn() === c">{{ 'col.' + c | t }}</option>
-              }
-            </select>
-          </label>
+            <app-select-menu class="flex-1" buttonClass="w-full" [options]="noteColumnOptions()" [value]="noteColumn() ?? ''"
+                             (valueChange)="noteColumn.set($event || null)" [label]="'review.noteColumn' | t" />
+          </div>
           <textarea class="input min-h-16 text-sm" [placeholder]="'review.notePlaceholder' | t"
                     [value]="noteText()" (input)="noteText.set($any($event.target).value)"></textarea>
           <div class="flex justify-end gap-2">
@@ -160,6 +157,13 @@ export class RecordEditor {
   deleteNote = output<number>();
 
   protected columns = COLUMNS;
+  /** '' = the whole row. */
+  protected readonly noteColumnOptions = computed<SelectOption<ColumnKey | ''>[]>(() => {
+    return [
+      { value: '', label: this.i18n.t('review.wholeRow') },
+      ...COLUMNS.map((c) => ({ value: c, label: this.i18n.t(`col.${c}`) })),
+    ];
+  });
   protected readonly noteText = signal('');
   protected readonly flagged = computed(
     () =>

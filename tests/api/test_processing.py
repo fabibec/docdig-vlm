@@ -84,6 +84,15 @@ def test_persist_stores_pages_rows_flags_and_cost(api, factory):
     assert api.event_types() == ["doc.status", "batch.updated", "review.pending"]
 
 
+def test_persist_stores_the_raw_frame(api, factory):
+    doc = factory.doc(factory.batch(), status=DocStatus.processing)
+    geom = GEOM.model_copy(update={"raw_transform": (1.0, 0.0, 0.0, 1.0, 40.0, 60.0), "raw_size": (1500, 2000)})
+    page = _page(1, [_row(1)], cost=0.0).model_copy(update={"geometry": geom})
+    api.run(processor._persist, doc.id, DocResult(pages=[page]))
+    (stored,) = factory.all(Page, doc_id=doc.id)
+    assert (stored.raw_transform, stored.raw_width, stored.raw_height) == ([1.0, 0.0, 0.0, 1.0, 40.0, 60.0], 1500, 2000)
+
+
 def test_persist_without_flags_marks_doc_done(api, factory):
     doc = factory.doc(factory.batch(), status=DocStatus.processing, num_pages=1)
     api.run(processor._persist, doc.id, DocResult(pages=[_page(1, [_row(1, weight_g="12")], cost=0.0)]))

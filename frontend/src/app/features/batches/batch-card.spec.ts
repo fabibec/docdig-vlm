@@ -14,6 +14,7 @@ import { BatchCard } from './batch-card';
 
 class MockRealtime {
   readonly events$ = new Subject<ServerEvent>();
+  readonly reconnected$ = new Subject<void>();
   readonly pending = signal({ files_left: 0, flags_left: 0 });
   readonly connected = signal(true);
   readonly progress = signal<Record<string, Progress>>({});

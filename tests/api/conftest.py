@@ -20,6 +20,7 @@ import backend.api.app as api_app
 import backend.api.batch_jobs as api_batch_jobs
 import backend.api.db as api_db
 import backend.api.processing as api_processing
+import backend.api.raw_frame as api_raw_frame
 import backend.api.routes.realtime as api_realtime
 from backend.api.hub import hub
 from backend.api.processing import processor
@@ -39,6 +40,7 @@ def api(tmp_path, monkeypatch) -> Iterable[ApiEnv]:
         cur.close()
 
     session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    monkeypatch.setattr(api_raw_frame, "_failed", set())  # page ids restart at 1 in every test DB
     batches_dir = tmp_path / "batches"
     batches_dir.mkdir()
 

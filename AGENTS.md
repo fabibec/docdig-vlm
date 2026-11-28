@@ -36,6 +36,7 @@ frontend/src/app/            Angular 22, standalone, zoneless, signals, httpReso
   core/api/api.types.ts      hand-written TS mirror of backend/api/schemas.py
   core/i18n/{de,en,fr}.ts    dictionaries (de.ts is the source of TranslationKey)
   features/{batches,review,document}/   pages; shared/ui/ reusable components
+  shared/ui/page-image.ts    zoomable page image + highlight overlay; cell-state.ts = the shared cell colours
   shared/core, shared/utils  vendored zard code: do not edit, not linted
 frontend/biome.json lint/     Biome config + GritQL plugins for Angular rules (OnPush, readonly signals, @if/@for)
 benchmark/                   `uv run -m benchmark run|report`: collect.py (LLM → raw cells.csv), scoring.py, report.py
@@ -106,6 +107,8 @@ The `processed` step, `--batch-api` and the benchmark call a paid LLM API (`.env
 - Batch API mode: a doc in an uncollected `openai_batch_jobs` row stays `processing` and is not re-queued on
   startup; collecting never re-persists a doc that already left `processing` (reviewer edits stay).
 - Geometry is in pixels of the **cropped** image; `col_bounds` has 12 lines for 11 printed columns.
+  `raw_transform` maps it onto the original page; a change to the crop or deskew in `TableExtractor` must keep it
+  right (`tests/pipeline/test_table_extractor.py` checks a skewed scan).
   Later steps assume upright pages (the orientation step rewrites `raw/` and `cropped/`).
 
 ## Conventions

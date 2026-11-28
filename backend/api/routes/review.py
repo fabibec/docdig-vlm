@@ -59,6 +59,13 @@ async def review_queue(
         files_left=files_left,
         flags_left=flags_left,
         docs=[
-            ReviewItem(slug=d.slug, batch_slug=d.batch.slug, filename=d.filename, open_flags=d.open_flags) for d in docs
+            ReviewItem(
+                slug=d.slug,
+                batch_slug=d.batch.slug,
+                batch_name=d.batch.name,
+                filename=d.filename,
+                open_flags=d.open_flags,
+            )
+            for d in docs
         ],
     )
