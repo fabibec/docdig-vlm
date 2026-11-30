@@ -4,7 +4,8 @@ LLM settings come in pairs: ``LLM_*`` for realtime calls, ``LLM_BATCH_*`` for th
 that is set replaces its ``LLM_*`` counterpart for batch requests; everything unset falls back to ``LLM_*``.
 The Batch API's own limits (``LLM_BATCH_MAX_BYTES``, ``LLM_BATCH_MAX_REQUESTS``, ``LLM_BATCH_POLL_INTERVAL_SECONDS``)
 have no realtime counterpart.
-Steps get only the ``LlmSettings`` they need (``LlmExtractor(settings.llm)`` / ``LlmExtractor(settings.llm_batch)``).
+Steps get only the settings they need (``LlmExtractor(settings.llm)`` / ``LlmExtractor(settings.llm_batch)``,
+``OcrExtractor(settings.ocr)``).
 """
 
 from pathlib import Path
@@ -79,28 +80,46 @@ class LlmBatchSettings(BaseSettings):
         return base.model_copy(update=values)
 
 
+class LlamaCppSettings(BaseSettings):
+    """The local llama.cpp server the OCR step starts (env prefix ``LLAMA_CPP_``)."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="LLAMA_CPP_", env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # Plain Path (not FilePath/DirectoryPath): OCR is optional, so these must not be required to
+    # exist at import time (e.g. in the Docker image). They are checked when OCR starts.
+    dir: Path = PROJECT_ROOT / "lib"
+    bin: Path = PROJECT_ROOT / "lib" / "llama-server"
+    log_file: Path = PROJECT_ROOT / "llama-server.log"
+
+
+class OcrSettings(BaseSettings):
+    """The optional local OCR step (env prefix ``OCR_``): what ``OcrExtractor`` needs, nothing else.
+    ``MODEL_CACHE_DIR`` and ``HF_TOKEN`` keep their unprefixed names."""
+
+    model_config = SettingsConfigDict(env_prefix="OCR_", env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
+
+    model: str = "Abiray/OvisOCR2-GGUF"
+    llm_file: str = "OvisOCR2-F16.gguf"
+    mmproj_file: str = "mmproj-F32.gguf"
+    model_cache_dir: Path = Field(default=PROJECT_ROOT / "models" / "ovis-ocr2", validation_alias="MODEL_CACHE_DIR")
+    hf_token: SecretStr | None = Field(default=None, validation_alias="HF_TOKEN")
+    server_url: HttpUrl | None = None  # an already running server; unset = start llama.cpp locally
+
+    ctx_size: int = Field(default=16384, ge=1)
+    max_output_tokens: int = Field(default=8192, ge=1)
+    image_min_tokens: int = Field(default=256, ge=1)
+    image_max_tokens: int = Field(default=4096, ge=1)
+
+    llama_cpp: LlamaCppSettings = Field(default_factory=LlamaCppSettings)  # LLAMA_CPP_*
+
+
 class Settings(BaseSettings):
     llm: LlmSettings = Field(default_factory=lambda: LlmSettings())  # type: ignore[call-arg]  (from env)
     batch: LlmBatchSettings = Field(default_factory=LlmBatchSettings)  # LLM_BATCH_*
+    ocr: OcrSettings = Field(default_factory=OcrSettings)  # OCR_*, LLAMA_CPP_*
     step_concurrency: int = Field(default=100, ge=1)  # LLM requests per document (CLI; the API shares one limit)
-
-    # OCR Extractor
-    ocr_model: str = Field(default="Abiray/OvisOCR2-GGUF")
-    ocr_llm_file: str = Field(default="OvisOCR2-F16.gguf")
-    ocr_mmproj_file: str = Field(default="mmproj-F32.gguf")
-    hf_token: str | None = None
-
-    # Plain Path (not FilePath/DirectoryPath): OCR is optional, so these must not be required to
-    # exist at import time (e.g. in the Docker image). They are checked/created when OCR starts.
-    llama_cpp_dir: Path = Field(default=PROJECT_ROOT / "lib")
-    llama_cpp_bin: Path = Field(default=PROJECT_ROOT / "lib" / "llama-server")
-    llama_cpp_log_file: Path = Field(default=PROJECT_ROOT / "llama-server.log")
-    model_cache_dir: Path = Field(default=PROJECT_ROOT / "models" / "ovis-ocr2")
-
-    ocr_ctx_size: int = Field(default=16384)
-    ocr_max_output_tokens: int = Field(default=8192)
-    ocr_image_min_tokens: int = Field(default=256)
-    ocr_image_max_tokens: int = Field(default=4096)
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 

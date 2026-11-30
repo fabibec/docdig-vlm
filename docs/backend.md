@@ -335,7 +335,7 @@ Paths are stored relative to the artifact root.
 | `WEB_MAX_UPLOAD_MB` | `200` (per file) | |
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL_NAME`, `LLM_REASONING_EFFORT`, `LLM_SEED`, `LLM_PROMPT_FILE`, `LLM_MAX_COMPLETION_TOKENS` (10,000), `STEP_CONCURRENCY` (CLI only; the API uses `WEB_LLM_CONCURRENCY`) | `.env` (see `.env.example`) | env |
 | `LLM_PROMPT_FILE` | `data/prompts/llm_prompt.txt` | `/app/prompts/llm_prompt.txt` |
-| `OCR_*`, `LLAMA_CPP_*`, `MODEL_CACHE_DIR`, `HF_TOKEN` | see `backend/pipeline/settings.py` | not used (no OCR in the image) |
+| `OCR_*` (incl. `OCR_SERVER_URL`), `LLAMA_CPP_*`, `MODEL_CACHE_DIR`, `HF_TOKEN` | `OcrSettings` / `LlamaCppSettings` in `backend/pipeline/settings.py` | not used (no OCR in the image) |
 | `LLM_BATCH_MAX_BYTES` | `157286400` (150 MB; 1 KB–200 MB) per JSONL chunk | |
 | `LLM_BATCH_MAX_REQUESTS` | `50000` (1–50,000) per chunk | |
 | `LLM_BATCH_POLL_INTERVAL_SECONDS` | `30` | |

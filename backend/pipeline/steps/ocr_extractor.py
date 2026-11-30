@@ -11,7 +11,7 @@ import httpx
 from huggingface_hub import hf_hub_download
 
 from backend.pipeline.models.pipeline_parts import PipelineStep, PipelineTask, page_stem
-from backend.pipeline.settings import settings
+from backend.pipeline.settings import OcrSettings, settings
 
 log = logging.getLogger(__name__)
 
@@ -25,35 +25,28 @@ PROMPT = (
 )
 
 
-def _download_models() -> tuple[Path, Path]:
+def _download_models(config: OcrSettings) -> tuple[Path, Path]:
     """Download the GGUFs (cached; skipped if already present)."""
-    settings.model_cache_dir.mkdir(parents=True, exist_ok=True)
-    token = settings.hf_token or os.environ.get("HF_TOKEN")
-    ctx = {"model": settings.ocr_model, "cache_dir": str(settings.model_cache_dir)}
+    config.model_cache_dir.mkdir(parents=True, exist_ok=True)
+    # None lets huggingface_hub use its own login / HF_TOKEN from the process env.
+    token = config.hf_token.get_secret_value() if config.hf_token else None
+    ctx = {"model": config.model, "cache_dir": str(config.model_cache_dir)}
     log.info(
         "Fetching OCR model %s (%s, %s) into %s",
-        settings.ocr_model,
-        settings.ocr_llm_file,
-        settings.ocr_mmproj_file,
-        settings.model_cache_dir,
+        config.model,
+        config.llm_file,
+        config.mmproj_file,
+        config.model_cache_dir,
         extra=ctx,
     )
     start = time.perf_counter()
-    paths = (
-        Path(
-            hf_hub_download(settings.ocr_model, settings.ocr_llm_file, local_dir=settings.model_cache_dir, token=token)
-        ),
-        Path(
-            hf_hub_download(
-                settings.ocr_model, settings.ocr_mmproj_file, local_dir=settings.model_cache_dir, token=token
-            )
-        ),
+    paths = tuple(
+        Path(hf_hub_download(config.model, file, local_dir=config.model_cache_dir, token=token))
+        for file in (config.llm_file, config.mmproj_file)
     )
     duration_ms = round((time.perf_counter() - start) * 1000)
-    log.info(
-        "OCR model %s ready after %d ms", settings.ocr_model, duration_ms, extra={**ctx, "duration_ms": duration_ms}
-    )
-    return paths
+    log.info("OCR model %s ready after %d ms", config.model, duration_ms, extra={**ctx, "duration_ms": duration_ms})
+    return paths[0], paths[1]
 
 
 def _free_port() -> int:
@@ -67,13 +60,16 @@ class OcrExtractor(PipelineStep):
 
     name = "ocr"
 
+    def __init__(self, config: OcrSettings | None = None):
+        """``config``: model, server and limits (default ``settings.ocr``)."""
+        self.config = config or settings.ocr
+
     def setup(self):
         self.proc = None
         self.client = None
 
-        external = os.environ.get("OCR_SERVER_URL")
-        if external:
-            self.base_url = external.rstrip("/")
+        if self.config.server_url:
+            self.base_url = str(self.config.server_url).rstrip("/")
             log.info("Using external OCR server at %s", self.base_url, extra={"step": self.name})
         else:
             self._start_server()
@@ -103,17 +99,18 @@ class OcrExtractor(PipelineStep):
             self._log = None
 
     def _start_server(self):
-        if not settings.llama_cpp_bin.is_file():
-            raise FileNotFoundError(f"llama-server binary not found at {settings.llama_cpp_bin} (set LLAMA_CPP_BIN)")
-        llm, mmproj = _download_models()
+        llama = self.config.llama_cpp
+        if not llama.bin.is_file():
+            raise FileNotFoundError(f"llama-server binary not found at {llama.bin} (set LLAMA_CPP_BIN)")
+        llm, mmproj = _download_models(self.config)
         port = _free_port()
         self.base_url = f"http://127.0.0.1:{port}"
 
         env = os.environ.copy()
-        env["LD_LIBRARY_PATH"] = f"{settings.llama_cpp_dir}:{env.get('LD_LIBRARY_PATH', '')}"
+        env["LD_LIBRARY_PATH"] = f"{llama.dir}:{env.get('LD_LIBRARY_PATH', '')}"
 
         cmd = [
-            str(settings.llama_cpp_bin),
+            str(llama.bin),
             "-m",
             str(llm),
             "--mmproj",
@@ -125,13 +122,13 @@ class OcrExtractor(PipelineStep):
             "-ngl",
             "99",
             "-c",
-            str(settings.ocr_ctx_size),
+            str(self.config.ctx_size),
             "--parallel",
             "1",
             "--image-min-tokens",
-            str(settings.ocr_image_min_tokens),
+            str(self.config.image_min_tokens),
             "--image-max-tokens",
-            str(settings.ocr_image_max_tokens),
+            str(self.config.image_max_tokens),
             "--jinja",
         ]
         ctx = {"step": self.name, "port": port, "model_file": llm.name}
@@ -140,11 +137,11 @@ class OcrExtractor(PipelineStep):
             port,
             llm.name,
             mmproj.name,
-            settings.llama_cpp_log_file,
+            llama.log_file,
             extra=ctx,
         )
         log.debug("llama-server command: %s", " ".join(cmd), extra=ctx)
-        self._log = settings.llama_cpp_log_file.open("w")
+        self._log = llama.log_file.open("w")
         self.proc = subprocess.Popen(cmd, env=env, stdout=self._log, stderr=subprocess.STDOUT)
 
         start = time.monotonic()
@@ -152,7 +149,7 @@ class OcrExtractor(PipelineStep):
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 self.close()
-                raise RuntimeError(f"llama-server exited early, see {settings.llama_cpp_log_file}")
+                raise RuntimeError(f"llama-server exited early, see {llama.log_file}")
             try:
                 if httpx.get(f"{self.base_url}/health", timeout=2).status_code == 200:
                     duration_ms = round((time.monotonic() - start) * 1000)
@@ -167,11 +164,9 @@ class OcrExtractor(PipelineStep):
                 pass
             time.sleep(0.5)
 
-        log.warning(
-            "llama-server not ready after 300s, shutting it down (see %s)", settings.llama_cpp_log_file, extra=ctx
-        )
+        log.warning("llama-server not ready after 300s, shutting it down (see %s)", llama.log_file, extra=ctx)
         self.close()
-        raise RuntimeError(f"llama-server not ready after 300s, see {settings.llama_cpp_log_file}")
+        raise RuntimeError(f"llama-server not ready after 300s, see {llama.log_file}")
 
     @staticmethod
     def _clean_truncated_repeats(
@@ -222,7 +217,7 @@ class OcrExtractor(PipelineStep):
                         ],
                     }
                 ],
-                "max_tokens": settings.ocr_max_output_tokens,
+                "max_tokens": self.config.max_output_tokens,
                 "temperature": 0.0,
                 "chat_template_kwargs": {"enable_thinking": False},
             },

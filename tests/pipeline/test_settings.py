@@ -184,3 +184,51 @@ def test_extractor_sends_max_completion_tokens(env, tmp_path):
         assert ext.request_body(image)["max_completion_tokens"] == 1234
     finally:
         ext.close()
+
+
+@pytest.fixture
+def ocr_env(monkeypatch, env):
+    env()
+    for var in list(__import__("os").environ):
+        if var.startswith(("OCR_", "LLAMA_CPP_")) or var in ("MODEL_CACHE_DIR", "HF_TOKEN"):
+            monkeypatch.delenv(var)
+    return monkeypatch
+
+
+def test_ocr_settings_keep_their_env_var_names(ocr_env, tmp_path):
+    for k, v in {
+        "OCR_MODEL": "org/repo",
+        "OCR_CTX_SIZE": "4096",
+        "OCR_SERVER_URL": "http://ocr.local:8080",
+        "MODEL_CACHE_DIR": str(tmp_path / "models"),
+        "HF_TOKEN": "hf-secret",
+        "LLAMA_CPP_BIN": str(tmp_path / "llama-server"),
+    }.items():
+        ocr_env.setenv(k, v)
+    ocr = Settings().ocr
+    assert (ocr.model, ocr.ctx_size, str(ocr.server_url)) == ("org/repo", 4096, "http://ocr.local:8080/")
+    assert ocr.model_cache_dir == tmp_path / "models"
+    assert ocr.hf_token is not None and ocr.hf_token.get_secret_value() == "hf-secret"
+    assert "hf-secret" not in repr(ocr)
+    assert ocr.llama_cpp.bin == tmp_path / "llama-server"
+
+
+def test_ocr_settings_defaults_need_no_files(ocr_env):
+    ocr = Settings().ocr
+    assert ocr.server_url is None and ocr.hf_token is None
+    assert ocr.llama_cpp.bin.name == "llama-server"
+
+
+def test_ocr_settings_reject_bad_values(ocr_env):
+    ocr_env.setenv("OCR_CTX_SIZE", "0")
+    with pytest.raises(ValidationError, match="ctx_size"):
+        Settings()
+
+
+def test_ocr_extractor_defaults_to_the_global_ocr_settings(ocr_env):
+    pytest.importorskip("huggingface_hub")
+    from backend.pipeline.steps import OcrExtractor
+
+    assert OcrExtractor().config == settings_mod.settings.ocr
+    custom = Settings().ocr.model_copy(update={"model": "org/other"})
+    assert OcrExtractor(custom).config is custom
