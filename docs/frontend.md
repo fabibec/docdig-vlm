@@ -49,7 +49,7 @@ src/app/
   layout/                    top-bar.ts, logo.ts
   features/
     batches/                 batches-page, batch-card, upload-dialog
-    review/                  review-page, record-editor, split-review
+    review/                  review-page, record-editor, split-review, page-meta-form, page-meta-button
     document/                document-page
   shared/ui/                 pipeline-viewer, page-image (+ zoom maths), cell-state, segmented, second-screen, select-menu,
                              paginator, status-badge, empty-state, file-size pipe, markdown
@@ -103,6 +103,11 @@ Route params arrive as component inputs (`withComponentInputBinding`).
   - Duplicate names are skipped with a notice; the server returns `409 DuplicateFiles` as a second line of defence.
   - The preview is paginated, 10 per page, with sizes in B / KB / MB.
   - Upload progress is shown in %.
+  - *Page details for all pages* is a collapsed section (`<details>`) with ringer, year and first ring number; when
+    collapsed, its header shows what is filled in. Pages that get ringer + year need no metadata step in the review.
+    An invalid year (not 1900 to the current year) opens the section and blocks the upload.
+  - The dialog body scrolls (`max-h` of the viewport minus header and footer), so many files never push the
+    footer off screen.
 
 ### Review (`/review…`)
 
@@ -119,6 +124,16 @@ Layout:
 **Records list:** the open flags of the current file, grouped by `(page, row)` into *records* and listed per page.
 - A record shows its row number, species, a short summary, a flag count (only when > 1), and a blue dot if it has a reviewer note.
 - With nothing open, it shows a green check.
+- A page without ringer or year shows a *Page details* record first on its page (the `meta_missing` flag, row `0`).
+  It opens the metadata form instead of the record editor.
+- The ID-card status button in the list header (amber dot = missing, green = complete) opens the metadata of the
+  current page in a modal, also to correct complete metadata.
+
+**Page details** (`features/review/page-meta-form.ts`, validation in `core/api/page-meta.ts`): ringer, year and the
+optional first ring number (newer forms, box at the bottom right). A badge shows whether ringer and year are set.
+*Save details* (`PUT …/meta`) is enabled for valid, changed input. In the record list it moves on to the next record.
+`PageMetaButton` (`page-meta-button.ts`) is the status button + modal (Zard dialog) around the same form; it saves
+itself and emits `saved` so the page reloads.
 
 **Record editor:**
 - **Flags:** one block per open flag, with a source label (*AI*, *Rule*, *Note*).
@@ -159,6 +174,8 @@ column covers its whole row. The selected row gets a blue frame on the images.
   - **Slim top bar** (below the persistent Review Header): *Save & next* and *Skip* on the left; the two-screen button, the back-to-columns button (`lucideColumns`) and the page selector on the right.
   - **Left pane:** the original page or the cropped table (*Original | Cropped* switch in the top bar), with zoom and the cell highlights. A click focuses that cell in the table.
   - **Right pane:** interactive rendered table with hover tooltips on flagged cells (showing the error/uncertainty message, confidence, clickable suggestion, and a resolve button) and inline editing. Resolved flags turn green; any other edited cells turn blue.
+  - **Page details:** a status button next to *Skip* (amber "Ringer and year missing", or green "Ringer · Year")
+    opens the modal. *Save & next* stays disabled until the page has a ringer and year. Undo restores only the rows.
   - **Save & next** resolves and saves the whole page at once (showing a confirmation warning if any flags on the page have not been resolved yet).
 
 **Two-screen mode** (`shared/ui/second-screen.ts`):

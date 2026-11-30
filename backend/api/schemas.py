@@ -4,12 +4,32 @@ The frontend mirrors these by hand in frontend/src/app/core/api/api.types.ts
 (reference: /openapi.json). Overview tables: docs/backend.md.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StringConstraints
 
 from backend.api.enums import ArtifactState, BatchJobStatus, ColumnKey, DocStatus, FlagSource, ProcessingMode, Severity
+
+MIN_YEAR = 1900
+
+
+def check_year(year: int) -> int:
+    """Ringing year: from MIN_YEAR up to the current year (forms are filled in, not planned)."""
+    if not MIN_YEAR <= year <= date.today().year:
+        raise ValueError(f"year must be between {MIN_YEAR} and {date.today().year}")
+    return year
+
+
+def _blank_to_none(v: object) -> object:
+    return None if isinstance(v, str) and not v.strip() else v
+
+
+Ringer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Year = Annotated[int, AfterValidator(check_year)]
+FirstRingNo = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None, BeforeValidator(_blank_to_none)
+]
 
 
 class Paginated[T](BaseModel):
@@ -103,6 +123,20 @@ class RawFrame(BaseModel):
     )
 
 
+class PageMeta(BaseModel):
+    """Metadata of one form page. ``ringer`` and ``year`` are required before the page can be finished."""
+
+    ringer: str | None = None
+    year: int | None = None
+    first_ring_no: str | None = Field(None, description="newer forms: first ring number (box at the bottom right)")
+
+
+class PageMetaUpdate(BaseModel):
+    ringer: Ringer
+    year: Year
+    first_ring_no: FirstRingNo = None
+
+
 class PageRows(BaseModel):
     num: int
     width: int = Field(description="cropped image width (overlay viewBox)")
@@ -113,6 +147,7 @@ class PageRows(BaseModel):
     )
     rows: list[RowOut]
     raw: RawFrame | None = Field(None, description="None if the table could not be located on the original page")
+    meta: PageMeta = Field(default_factory=PageMeta)
 
 
 class FlagOut(BaseModel):
@@ -138,7 +173,9 @@ class RowUpdate(BaseModel):
 
 class PageUpdate(BaseModel):
     rows: dict[int, dict[ColumnKey, str]] = Field(
-        default_factory=dict, description="1-based row idx -> changed cell values; resolves all open flags on the page"
+        default_factory=dict,
+        description="1-based row idx -> changed cell values; resolves all open row flags on the page. "
+        "409 while the page metadata (ringer, year) is missing",
     )
 
 

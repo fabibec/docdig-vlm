@@ -11,6 +11,7 @@ from tabulate import tabulate
 
 from backend.api.db import get_session
 from backend.api.enums import COLUMN_GRID_SPAN, COLUMNS, ArtifactState, ColumnKey, DocStatus, FlagSource
+from backend.api.flags import META_MISSING, META_ROW
 from backend.api.hub import hub
 from backend.api.models import Doc, Flag, Page, Row, pk
 from backend.api.queries import batch_outs, doc_events, doc_out, get_doc, refresh_doc_flags
@@ -26,6 +27,8 @@ from backend.api.schemas import (
     FlagIds,
     FlagOut,
     PageInfo,
+    PageMeta,
+    PageMetaUpdate,
     PageRows,
     PageUpdate,
     ResolveOut,
@@ -149,6 +152,7 @@ async def page_rows(slug: str, num: int, session: AsyncSession = Depends(get_ses
         column_x=_column_x(page),
         rows=[_row_out(r) for r in await _rows(session, page)],
         raw=await raw_frame(session, doc, page),
+        meta=PageMeta(ringer=page.ringer, year=page.year, first_ring_no=page.first_ring_no),
     )
 
 
@@ -216,6 +220,14 @@ async def resolve_page(slug: str, num: int, body: PageUpdate, session: AsyncSess
             extra={"batch": doc.batch.slug, "doc": slug, "page": num},
         )
         raise HTTPException(404, "page not processed")
+    if not page.meta_complete:
+        log.warning(
+            "resolve rejected: page %d of %s has no ringer/year",
+            num,
+            slug,
+            extra={"batch": doc.batch.slug, "doc": slug, "page": num},
+        )
+        raise HTTPException(409, "page metadata missing")
 
     n_changed = n_rows = 0
     rows_by_idx = {r.idx: r for r in await _rows(session, page)}
@@ -243,7 +255,11 @@ async def resolve_page(slug: str, num: int, body: PageUpdate, session: AsyncSess
         row.corrections = corrections
 
     flags = (
-        await session.exec(select(Flag).where(Flag.doc_id == doc.id, Flag.page_num == num, Flag.resolved == False))
+        await session.exec(
+            select(Flag).where(
+                Flag.doc_id == doc.id, Flag.page_num == num, Flag.row_idx != META_ROW, Flag.resolved == False
+            )
+        )
     ).all()
     for f in flags:
         f.resolved = True
@@ -268,6 +284,34 @@ async def resolve_page(slug: str, num: int, body: PageUpdate, session: AsyncSess
 # ---------- reviewer annotations + undo ----------
 
 REVIEWABLE = (DocStatus.review, DocStatus.done)
+
+
+@router.put("/{slug}/page/{num}/meta", response_model=ResolveOut)
+async def set_page_meta(slug: str, num: int, body: PageMetaUpdate, session: AsyncSession = Depends(get_session)):
+    """Set the ringer, year and first ring number of a page and resolve its `meta_missing` flag."""
+    doc = await _doc(session, slug)
+    ctx = {"batch": doc.batch.slug, "doc": slug, "page": num}
+    if doc.status not in REVIEWABLE:
+        log.warning("metadata rejected: %s is %s, not processed yet", slug, doc.status, extra=ctx)
+        raise HTTPException(409, "doc is not processed yet")
+    page = await _page(session, doc, num)
+    if not page:
+        log.warning("metadata rejected: page %d of %s not processed", num, slug, extra=ctx)
+        raise HTTPException(404, "page not processed")
+
+    page.ringer, page.year, page.first_ring_no = body.ringer, body.year, body.first_ring_no
+    flags = (
+        await session.exec(
+            select(Flag).where(
+                Flag.doc_id == doc.id, Flag.page_num == num, Flag.code == META_MISSING, Flag.resolved == False
+            )
+        )
+    ).all()
+    for f in flags:
+        f.resolved = True
+    await _flags_changed(session, doc)
+    log.info("set metadata of page %d of %s, %d flags resolved", num, slug, len(flags), extra=ctx)
+    return ResolveOut(doc=doc_out(doc), resolved_flag_ids=[pk(f) for f in flags])
 
 
 async def _flags_changed(session: AsyncSession, doc: Doc) -> None:

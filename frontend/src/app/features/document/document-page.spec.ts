@@ -42,6 +42,7 @@ function rows(num: number): PageRows {
     columns: COLUMNS,
     column_x,
     raw: null,
+    meta: { ringer: 'Test Ringer', year: 1990, first_ring_no: null },
     rows: [
       { idx: 1, y0: 0, y1: 10, values: { ...values, species: `Amsel p${num}` }, corrected: [] },
     ],

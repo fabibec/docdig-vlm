@@ -14,16 +14,19 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { NgIcon, provideIcons } from '@ng-icons/core';
-import { lucideCircleCheck, lucideScreenShareOff } from '@ng-icons/lucide';
+import { lucideCircleCheck, lucideIdCard, lucideScreenShareOff } from '@ng-icons/lucide';
 import { concatMap, debounceTime, filter, type Observable, of } from 'rxjs';
 
 import { Api } from '../../core/api/api.service';
-import type {
-  ColumnKey,
-  DocDetail,
-  FlagOut,
-  PageRows,
-  ReviewQueue,
+import {
+  type ColumnKey,
+  type DocDetail,
+  type FlagOut,
+  META_ROW,
+  type PageMeta,
+  type PageMetaUpdate,
+  type PageRows,
+  type ReviewQueue,
 } from '../../core/api/api.types';
 import { I18n, TPipe } from '../../core/i18n/i18n';
 import { errorKey } from '../../core/net/connection';
@@ -33,6 +36,8 @@ import { EmptyState } from '../../shared/ui/empty-state';
 import { type CellRef, PipelineViewer, type ViewerStep } from '../../shared/ui/pipeline-viewer';
 import { SecondScreen, SecondScreenSlot } from '../../shared/ui/second-screen';
 import { SelectMenu, type SelectOption } from '../../shared/ui/select-menu';
+import { PageMetaButton } from './page-meta-button';
+import { PageMetaForm } from './page-meta-form';
 import { flagText, type NoteDraft, RecordEditor, type ReviewRecord } from './record-editor';
 import { SplitReview } from './split-review';
 
@@ -84,8 +89,10 @@ const TWO_SCREENS = {
     SplitReview,
     SecondScreenSlot,
     SelectMenu,
+    PageMetaForm,
+    PageMetaButton,
   ],
-  providers: [provideIcons({ lucideCircleCheck, lucideScreenShareOff })],
+  providers: [provideIcons({ lucideCircleCheck, lucideIdCard, lucideScreenShareOff })],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // xl: fill exactly the space below the top bar (no page scroll); every column scrolls on its own.
   host: { '[class]': 'layout().host' },
@@ -128,7 +135,7 @@ const TWO_SCREENS = {
             <app-split-review [slug]="slug()!" [pages]="detail.value().pages" [rows]="rows.hasValue() ? rows.value() : null"
                               [flags]="flags.hasValue() ? flags.value() : []" [busy]="busy()" [error]="saveError()"
                               [(page)]="page" (closeSplit)="splitMode.set(false)"
-                              (savePage)="savePage($event)" (skip)="skipPage()" />
+                              (savePage)="savePage($event)" (metaSaved)="metaSaved()" (skip)="skipPage()" />
           }
         } @else {
           @let two = screen.isOpen();
@@ -139,8 +146,11 @@ const TWO_SCREENS = {
               <section class="card flex flex-col p-3" [class]="l.records">
                 <div class="mb-2 flex items-center gap-2">
                   <h2 class="font-semibold">{{ 'review.records' | t }}</h2>
+                  <span class="ml-auto"></span>
+                  <app-page-meta-button [slug]="slug()!" [page]="page()" [meta]="pageMeta(page())" [compact]="true"
+                                        (saved)="metaSaved()" />
                   @if (two) {
-                    <button type="button" class="btn-outline ml-auto w-8 px-0" (click)="screen.close()"
+                    <button type="button" class="btn-outline w-8 px-0" (click)="screen.close()"
                             [attr.aria-label]="'review.oneScreen' | t" [attr.title]="'review.oneScreen' | t">
                       <ng-icon name="lucideScreenShareOff" size="1rem" />
                     </button>
@@ -155,19 +165,27 @@ const TWO_SCREENS = {
                       <button class="mb-1 w-full rounded-md border px-2 py-1.5 text-left text-sm transition-colors"
                               [class]="r.key === selected()?.key ? 'border-primary bg-primary/10' : 'border-transparent hover:bg-muted'"
                               (click)="select(r)">
-                        <div class="flex items-center gap-2">
-                          <span class="text-muted-foreground">#{{ r.row }}</span>
-                          <span class="truncate font-medium">{{ species(r) }}</span>
-                          <span class="ml-auto flex shrink-0 items-center gap-1">
-                            @if (hasNote(r)) { <span class="size-2 rounded-full bg-sky-500" [attr.title]="'source.user' | t"></span> }
-                            @if (r.flags.length > 1) {
-                              <span class="rounded-full bg-amber-100 px-1.5 text-xs text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
-                                {{ r.flags.length }}
-                              </span>
-                            }
-                          </span>
-                        </div>
-                        <p class="truncate text-xs text-muted-foreground">{{ summary(r) }}</p>
+                        @if (r.row === metaRow) {
+                          <div class="flex items-center gap-2" data-meta-record>
+                            <ng-icon name="lucideIdCard" size="0.9rem" class="text-muted-foreground" />
+                            <span class="truncate font-medium">{{ 'meta.title' | t }}</span>
+                          </div>
+                          <p class="truncate text-xs text-muted-foreground">{{ 'meta.missing' | t }}</p>
+                        } @else {
+                          <div class="flex items-center gap-2">
+                            <span class="text-muted-foreground">#{{ r.row }}</span>
+                            <span class="truncate font-medium">{{ species(r) }}</span>
+                            <span class="ml-auto flex shrink-0 items-center gap-1">
+                              @if (hasNote(r)) { <span class="size-2 rounded-full bg-sky-500" [attr.title]="'source.user' | t"></span> }
+                              @if (r.flags.length > 1) {
+                                <span class="rounded-full bg-amber-100 px-1.5 text-xs text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                                  {{ r.flags.length }}
+                                </span>
+                              }
+                            </span>
+                          </div>
+                          <p class="truncate text-xs text-muted-foreground">{{ summary(r) }}</p>
+                        }
                       </button>
                     }
                   } @empty {
@@ -183,10 +201,16 @@ const TWO_SCREENS = {
               <!-- editor -->
               <section class="card p-4" [class]="l.editor">
                 @if (selected(); as rec) {
-                  <app-record-editor [record]="rec" [values]="editorValues()" [busy]="busy()" [error]="saveError()"
-                                     [(noteColumn)]="noteColumn" [(noteOpen)]="noteOpen"
-                                     (changed)="edit($event.column, $event.value)" (save)="save()" (skip)="skip()"
-                                     (addNote)="addNote(rec, $event)" (deleteNote)="deleteNote($event)" />
+                  @if (rec.row === metaRow) {
+                    <p class="mb-2 text-sm text-muted-foreground">{{ 'review.page' | t: { n: rec.page } }}</p>
+                    <app-page-meta-form [meta]="pageMeta(rec.page)" [busy]="busy()" [error]="metaError()"
+                                        (save)="saveMeta(rec.page, $event, rec)" />
+                  } @else {
+                    <app-record-editor [record]="rec" [values]="editorValues()" [busy]="busy()" [error]="saveError()"
+                                       [(noteColumn)]="noteColumn" [(noteOpen)]="noteOpen"
+                                       (changed)="edit($event.column, $event.value)" (save)="save()" (skip)="skip()"
+                                       (addNote)="addNote(rec, $event)" (deleteNote)="deleteNote($event)" />
+                  }
                 } @else {
                   <p class="text-sm text-muted-foreground">{{ 'review.clickHint' | t }}</p>
                 }
@@ -238,6 +262,7 @@ export class ReviewPage {
   /** Two-screen mode: page header + viewer (or the split view's table) live in a popup window. */
   protected readonly screen = inject(SecondScreen);
   protected readonly errorKey = errorKey;
+  protected readonly metaRow = META_ROW;
 
   // route params (withComponentInputBinding)
   readonly batchSlug = input<string>();
@@ -335,6 +360,7 @@ export class ReviewPage {
   protected readonly draft = signal<Draft>({});
   protected readonly busy = signal(false);
   protected readonly saveError = signal(false);
+  protected readonly metaError = signal(false);
   protected readonly actionError = signal(false);
   protected readonly noteColumn = signal<ColumnKey | null>(null);
   protected readonly noteOpen = signal(false);
@@ -411,6 +437,7 @@ export class ReviewPage {
     this.selectedKey.set(r.key);
     this.draft.set({});
     this.saveError.set(false);
+    this.metaError.set(false);
     this.noteColumn.set(column);
     this.noteOpen.set(false);
     this.page.set(r.page);
@@ -495,6 +522,7 @@ export class ReviewPage {
     this.api.resolvePage(slug, curPage, { rows: pageDraft }).subscribe({
       next: (res) => {
         this.busy.set(false);
+        // Undo restores the rows and reopens the row flags; the metadata stays.
         this.offerUndo({ slug, page: curPage, beforePage, flagIds: res.resolved_flag_ids });
         this.picked.set(null);
         if (nextFlaggedPage !== null) {
@@ -510,6 +538,48 @@ export class ReviewPage {
       error: () => {
         this.busy.set(false);
         this.saveError.set(true);
+      },
+    });
+  }
+
+  /** Stored metadata of a page (null until its rows are loaded). */
+  protected pageMeta(page: number): PageMeta | null {
+    return this.rows.hasValue() && this.rows.value().num === page ? this.rows.value().meta : null;
+  }
+
+  /** Metadata saved in the modal (`PageMetaButton`): refresh flags, rows and queue. */
+  protected metaSaved(): void {
+    // A meta record selected in the list is gone now: move on like "Save & next".
+    const sel = this.selected();
+    if (sel?.row === META_ROW && sel.page === this.page()) this.skip();
+    this.reloadDoc();
+    this.queue.reload();
+  }
+
+  /** Save the metadata from the record list (inline form) and move on to the next record like "Save & next". */
+  protected saveMeta(page: number, body: PageMetaUpdate, rec: ReviewRecord): void {
+    const slug = this.slug();
+    if (!slug || this.busy()) return;
+    const next = this.nextAfter(rec);
+    this.metaError.set(false);
+    this.busy.set(true);
+    this.api.setPageMeta(slug, page, body).subscribe({
+      next: () => {
+        this.busy.set(false);
+        this.picked.set(null);
+        if (next) {
+          this.select(next);
+        } else {
+          this.selectedKey.set(null);
+          this.draft.set({});
+          this.chosen.set(null);
+        }
+        this.reloadDoc();
+        this.queue.reload();
+      },
+      error: () => {
+        this.busy.set(false);
+        this.metaError.set(true);
       },
     });
   }

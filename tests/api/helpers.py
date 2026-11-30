@@ -108,6 +108,8 @@ class Factory:
         slug = slug or f"batch-{next(self._seq)}"
         if created_at is not None:
             kw["created_at"] = created_at
+        # upload defaults, so pages arrive with complete metadata
+        kw = dict[str, Any]({"ringer": "Test Ringer", "year": 1990}) | kw
         return self._add(Batch(slug=slug, name=name, **kw))
 
     def doc(
@@ -129,7 +131,14 @@ class Factory:
         return doc
 
     def page(self, doc: Doc, num: int = 1, **kw) -> Page:
-        defaults: dict[str, Any] = {"width": 1100, "height": 800, "col_bounds": COL_BOUNDS, "page_confidence": 0.9}
+        defaults: dict[str, Any] = {
+            "width": 1100,
+            "height": 800,
+            "col_bounds": COL_BOUNDS,
+            "page_confidence": 0.9,
+            "ringer": "Test Ringer",
+            "year": 1990,
+        }
         return self._add(Page(doc_id=pk(doc), num=num, **(defaults | kw)))
 
     def row(self, page: Page, idx: int, values: dict[str, str] | None = None, **kw) -> Row:

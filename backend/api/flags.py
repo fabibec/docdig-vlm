@@ -54,8 +54,8 @@ def row_values(row: TableRow) -> dict[str, str]:
 
 
 def _llm_flag(u: Uncertainty, page_num: int | None = None) -> dict | None:
-    if u.row_number is None:
-        log.info("skipping uncertainty without row: %s", u.reason, extra={"page": page_num})
+    if u.row_number is None or u.row_number < 1:  # row 0 is META_ROW
+        log.info("skipping uncertainty without data row: %s", u.reason, extra={"page": page_num, "row": u.row_number})
         return None
     column = column_for(u.column)
     if column is None and u.column.strip():
@@ -123,6 +123,24 @@ def _rule_flags(idx: int, values: dict[str, str]) -> list[dict]:
             )
         )
     return flags
+
+
+# A page whose ringer or year is missing gets one rule flag on this pseudo row (data rows are 1-based). Only
+# PUT .../page/{num}/meta resolves it, so a page (and its doc) can't be finished without metadata.
+META_ROW = 0
+META_MISSING = "meta_missing"
+
+
+def meta_flag() -> dict:
+    """Flag kwargs (without doc_id/page_num) for a page without complete metadata."""
+    return dict(
+        row_idx=META_ROW,
+        column=None,
+        source=FlagSource.rule,
+        severity=Severity.error,
+        code=META_MISSING,
+        message="Page metadata (ringer, year) is missing.",
+    )
 
 
 def make_flags(page: PageResult) -> list[dict]:

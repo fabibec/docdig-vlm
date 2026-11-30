@@ -25,9 +25,11 @@ import {
   COLUMNS,
   type ColumnKey,
   type FlagOut,
+  META_ROW,
   type PageInfo,
   type PageRows,
 } from '../../core/api/api.types';
+import { metaComplete } from '../../core/api/page-meta';
 import { I18n, TPipe } from '../../core/i18n/i18n';
 import {
   CELL_CLASS,
@@ -44,6 +46,7 @@ import { pageOptions } from '../../shared/ui/pipeline-viewer';
 import { SecondScreen, SecondScreenSlot } from '../../shared/ui/second-screen';
 import { type Segment, Segmented } from '../../shared/ui/segmented';
 import { SelectMenu } from '../../shared/ui/select-menu';
+import { PageMetaButton } from './page-meta-button';
 import { flagText } from './record-editor';
 
 export type { PageDraft } from '../../shared/ui/cell-state';
@@ -66,7 +69,8 @@ const SPLIT_TWO = {
 /**
  * Side-by-side split view for reviewing an entire page:
  * - Slim top bar: Save & next, Skip on the left; Original | Table switch, two-screen and back-to-columns buttons
- *   and the page selector on the right.
+ *   and the page selector on the right. A status button opens the page metadata (ringer, year, first ring number)
+ *   in a modal; Save & next stays disabled until ringer and year are set.
  * - Left pane: original scan or cropped table (pan + zoom) with the cell highlights
  *   (amber = open flag, green = resolved flag, blue = user edited).
  * - Right pane: Editable rendered markdown table with hover tooltips on flagged cells and inline editing.
@@ -74,7 +78,7 @@ const SPLIT_TWO = {
  */
 @Component({
   selector: 'app-split-review',
-  imports: [TPipe, NgIcon, SecondScreenSlot, SelectMenu, PageImage, Segmented],
+  imports: [TPipe, NgIcon, SecondScreenSlot, SelectMenu, PageImage, Segmented, PageMetaButton],
   providers: [
     provideIcons({
       lucideColumns,
@@ -89,12 +93,17 @@ const SPLIT_TWO = {
   template: `
     <!-- Slim Top Bar -->
     <div class="card mb-3 flex shrink-0 flex-wrap items-center gap-2 px-3 py-1.5">
-      <button type="button" class="btn-primary" [disabled]="busy()" (click)="requestSave()">
+      <button type="button" class="btn-primary" [disabled]="busy() || !metaReady()" (click)="requestSave()"
+              [attr.title]="metaReady() ? null : ('meta.required' | t)">
         {{ 'review.save' | t }}
       </button>
       <button type="button" class="btn-outline" [disabled]="busy()" (click)="skipPage()">
         {{ 'review.skip' | t }}
       </button>
+      <!-- page metadata: Save & next stays disabled until ringer and year are set -->
+      @if (rows(); as r) {
+        <app-page-meta-button [slug]="slug()" [page]="r.num" [meta]="r.meta" (saved)="metaSaved.emit()" />
+      }
 
       @if (confirmWarn()) {
         <div class="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
@@ -244,6 +253,8 @@ export class SplitReview {
 
   closeSplit = output<void>();
   savePage = output<PageDraft>();
+  /** The page metadata was saved in the modal: the parent reloads. */
+  metaSaved = output<void>();
   skip = output<void>();
 
   protected columns = COLUMNS;
@@ -265,14 +276,17 @@ export class SplitReview {
 
   private readonly tableWrap = viewChild<ElementRef<HTMLElement>>('tableWrap');
 
+  /** The page has a ringer and year (required before it can be saved). */
+  protected readonly metaReady = computed(() => metaComplete(this.rows()?.meta));
+
   /** Flags on the current page. */
   protected readonly pageFlags = computed(() => this.flags().filter((f) => f.page === this.page()));
 
-  /** Count of open flags on the current page that have not been resolved locally yet. */
+  /** Count of open row flags on the current page that have not been resolved locally yet. */
   protected readonly unresolvedCount = computed(() => {
     const resolved = this.resolvedKeys();
     return this.pageFlags().filter((f) => {
-      if (f.resolved) return false;
+      if (f.resolved || f.row === META_ROW) return false;
       if (f.column) return !resolved.has(`${f.row}:${f.column}`);
       return !COLUMNS.some((c) => resolved.has(`${f.row}:${c}`));
     }).length;
@@ -397,6 +411,7 @@ export class SplitReview {
   }
 
   protected requestSave(): void {
+    if (!this.metaReady()) return;
     if (this.unresolvedCount() > 0) {
       this.confirmWarn.set(true);
       return;
@@ -405,6 +420,7 @@ export class SplitReview {
   }
 
   protected confirmSave(): void {
+    if (!this.metaReady()) return;
     this.confirmWarn.set(false);
     this.savePage.emit(this.draft());
   }

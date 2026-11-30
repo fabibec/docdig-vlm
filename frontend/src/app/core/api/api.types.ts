@@ -100,7 +100,23 @@ export interface PageRows {
   rows: RowOut[];
   /** Where the cropped table lies on the original page; null if it could not be located. */
   raw: RawFrame | null;
+  meta: PageMeta;
 }
+
+/** Metadata of one form page; ringer + year are required before the page can be finished. */
+export interface PageMeta {
+  ringer: string | null;
+  year: number | null;
+  /** Newer forms: first ring number (box at the bottom right). */
+  first_ring_no: string | null;
+}
+export interface PageMetaUpdate {
+  ringer: string;
+  year: number;
+  first_ring_no?: string | null;
+}
+/** Pseudo row of the `meta_missing` flag (data rows are 1-based). */
+export const META_ROW = 0;
 
 export interface RawFrame {
   width: number;

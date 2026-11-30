@@ -92,6 +92,9 @@ The `processed` step, `--batch-api` and the benchmark call a paid LLM API (`.env
   A correction equal to the machine value is removed (undo relies on this).
 - After any flag change call `queries.refresh_doc_flags` and broadcast `doc.status`, `batch.updated`,
   `review.pending` (see existing routes).
+- Page metadata (ringer + year required, first ring no. optional): a page without it has one open `meta_missing`
+  rule flag on row `0` (`flags.META_ROW`). Only `PUT …/page/{num}/meta` resolves it; row/page resolves skip row
+  `0` and `resolve_page` returns 409 without metadata. Code iterating flags as data rows must skip row `0`.
 - Batch delete is **soft** (`Batch.deleted_at`). Every query that lists batches/docs or builds the review queue
   must filter `Batch.deleted_at.is_(None)`; doc routes 404 for docs of deleted batches. Never delete files.
 - Only the API process writes the DB. Pipeline steps never touch it: `Processor` persists the `DocResult`.

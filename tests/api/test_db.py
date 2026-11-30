@@ -128,6 +128,59 @@ def test_batch_api_migration_keeps_existing_rows_and_can_be_downgraded(sqlite):
         assert conn.exec_driver_sql("SELECT slug FROM batch").scalar() == "b"
 
 
+def test_page_meta_migration_flags_pages_of_docs_in_review_only(sqlite):
+    _upgrade(sqlite, "0003")
+    with sqlite.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO batch (id, slug, name, created_at) VALUES (1, 'b', 'B', '2026-01-01')")
+        for i, status, flags in ((1, "review", 1), (2, "done", 0)):
+            conn.exec_driver_sql(
+                "INSERT INTO doc (id, slug, batch_id, filename, status, open_flags, created_at, updated_at) "
+                "VALUES (?, ?, 1, ?, ?, ?, '2026-01-01', '2026-01-01')",
+                (i, f"d{i}", f"{i}.pdf", status, flags),
+            )
+            for num in (1, 2):
+                conn.exec_driver_sql("INSERT INTO page (doc_id, num, width, height) VALUES (?, ?, 10, 10)", (i, num))
+        conn.exec_driver_sql(
+            "INSERT INTO flag (doc_id, page_num, row_idx, source, severity, params, message, resolved) "
+            "VALUES (1, 1, 3, 'rule', 'error', '{}', 'x', 0)"
+        )
+
+    _upgrade(sqlite)
+    with sqlite.connect() as conn:
+        meta = conn.exec_driver_sql("SELECT doc_id, page_num, row_idx FROM flag WHERE code = 'meta_missing'")
+        assert sorted(meta.fetchall()) == [(1, 1, 0), (1, 2, 0)]
+        docs = conn.exec_driver_sql("SELECT id, status, open_flags FROM doc ORDER BY id").fetchall()
+        assert docs == [(1, "review", 3), (2, "done", 0)]
+    assert {"ringer", "year", "first_ring_no"} <= _columns(sqlite, "page")
+
+    with sqlite.begin() as conn:
+        downgrade(conn, "0003")
+    assert "ringer" not in _columns(sqlite, "page")
+    assert {"ringer", "first_ring_no"}.isdisjoint(_columns(sqlite, "batch"))
+    with sqlite.connect() as conn:
+        assert conn.exec_driver_sql("SELECT id, status, open_flags FROM doc ORDER BY id").fetchall() == [
+            (1, "review", 1),
+            (2, "done", 0),
+        ]
+
+
+def test_batch_first_ring_no_migration_upgrades_a_db_already_at_0004(sqlite):
+    _upgrade(sqlite, "0004")
+    with sqlite.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO batch (id, slug, name, created_at, ringer, year) VALUES (1, 'b', 'B', '2026-01-01', 'A', 1977)"
+        )
+    assert "first_ring_no" not in _columns(sqlite, "batch")
+
+    _upgrade(sqlite)
+    with sqlite.connect() as conn:
+        assert conn.exec_driver_sql("SELECT ringer, year, first_ring_no FROM batch").fetchall() == [("A", 1977, None)]
+
+    with sqlite.begin() as conn:
+        downgrade(conn, "0004")
+    assert "first_ring_no" not in _columns(sqlite, "batch")
+
+
 def test_init_db_creates_schema_and_folders(tmp_path, monkeypatch):
     """Runs the real init_db() + engine (WAL pragmas) against a fresh data dir."""
     data = tmp_path / "data"

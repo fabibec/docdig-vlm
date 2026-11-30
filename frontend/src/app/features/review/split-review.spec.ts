@@ -35,6 +35,7 @@ function rows(num: number, corrected: ColumnKey[] = []): PageRows {
     columns: COLUMNS,
     column_x,
     raw: null,
+    meta: { ringer: 'Test Ringer', year: 1990, first_ring_no: null },
     rows: [
       {
         idx: 1,
@@ -313,5 +314,47 @@ describe('SplitReview', () => {
     fixture.componentRef.setInput('rows', null);
     fixture.detectChanges();
     expect(el().textContent).toContain(t('viewer.notReady'));
+  });
+
+  describe('page metadata', () => {
+    const metaButton = () =>
+      el().querySelector<HTMLButtonElement>('app-page-meta-button button[data-meta-state]')!;
+    const metaFlag = flag({ id: 20, row: 0, column: null, source: 'rule', code: 'meta_missing' });
+
+    beforeEach(() => {
+      fixture.componentRef.setInput('rows', {
+        ...rows(1),
+        meta: { ringer: null, year: null, first_ring_no: null },
+      });
+      fixture.componentRef.setInput('flags', [species, weight, metaFlag]);
+      fixture.detectChanges();
+    });
+
+    it('shows a status button in the top bar instead of an inline form', () => {
+      expect(metaButton().getAttribute('data-meta-state')).toBe('missing');
+      expect(metaButton().textContent).toContain(t('meta.missing'));
+      expect(el().querySelector('app-page-meta-form')).toBeNull(); // only inside the modal
+    });
+
+    it('disables Save & next until ringer and year are set', () => {
+      expect(saveButton().disabled).toBe(true);
+      expect(saveButton().getAttribute('title')).toBe(t('meta.required'));
+      saveButton().click();
+      expect(saved).not.toHaveBeenCalled();
+
+      fixture.componentRef.setInput('rows', rows(1)); // complete after a save in the modal
+      fixture.detectChanges();
+      expect(saveButton().disabled).toBe(false);
+      expect(metaButton().getAttribute('data-meta-state')).toBe('complete');
+      expect(metaButton().textContent).toContain('Test Ringer · 1990');
+    });
+
+    it('does not count the meta_missing flag as an unresolved row flag', () => {
+      fixture.componentRef.setInput('rows', rows(1));
+      fixture.detectChanges();
+      saveButton().click();
+      fixture.detectChanges();
+      expect(el().textContent).toContain(t('review.unresolvedWarn', { n: 2 }));
+    });
   });
 });

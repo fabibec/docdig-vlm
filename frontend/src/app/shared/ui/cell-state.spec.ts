@@ -34,6 +34,7 @@ function rows(corrected: ColumnKey[] = []): PageRows {
     columns: COLUMNS,
     column_x,
     raw: null,
+    meta: { ringer: 'Test Ringer', year: 1990, first_ring_no: null },
     rows: [
       { idx: 1, y0: 0, y1: 10, values: { ...empty, species: 'Amsl' }, corrected: [] },
       { idx: 2, y0: 10, y1: 20, values: { ...empty, sex: 'M' }, corrected },

@@ -16,6 +16,8 @@ import {
   type DocOut,
   type FlagCreate,
   type FlagOut,
+  type PageMeta,
+  type PageMetaUpdate,
   type PageRows,
   type Progress,
   type ReviewQueue,
@@ -78,6 +80,7 @@ class FakeBackend {
       flags: FlagOut[];
       rows: Record<number, RowOut[]>;
       batch?: string;
+      meta?: Record<number, PageMeta>;
     }
   > = {};
   reads: string[] = [];
@@ -150,6 +153,11 @@ class FakeBackend {
       column_x,
       rows,
       raw,
+      meta: this.docs[slug].meta?.[page] ?? {
+        ringer: 'Test Ringer',
+        year: 1990,
+        first_ring_no: null,
+      },
     };
   }
 
@@ -205,6 +213,15 @@ class FakeBackend {
         this.applyValues(slug, page, +idx, values);
       return req.flush(this.resolve(slug, (f) => f.page === page));
     }
+    if (method === 'PUT' && (m = url.match(/^\/api\/docs\/([^/]+)\/page\/(\d+)\/meta$/))) {
+      const [slug, page] = [m[1], +m[2]];
+      const b = body as PageMetaUpdate;
+      this.docs[slug].meta = {
+        ...this.docs[slug].meta,
+        [page]: { ringer: b.ringer, year: b.year, first_ring_no: b.first_ring_no ?? null },
+      };
+      return req.flush(this.resolve(slug, (f) => f.page === page && f.code === 'meta_missing'));
+    }
     if (method === 'POST' && (m = url.match(/^\/api\/docs\/([^/]+)\/flags\/reopen$/))) {
       const ids = (body as { ids: number[] }).ids;
       for (const f of this.docs[m[1]].flags) if (ids.includes(f.id)) f.resolved = false;
@@ -245,7 +262,11 @@ describe('ReviewPage', () => {
   const buttonByText = (label: string, root: ParentNode = el()) =>
     [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
   const recordsSection = () => el().querySelector('section')!;
-  const recordButtons = () => [...recordsSection().querySelectorAll<HTMLButtonElement>('button')];
+  /** Record buttons of the list (header icon buttons have an aria-label, records don't). */
+  const recordButtons = () =>
+    [...recordsSection().querySelectorAll<HTMLButtonElement>('button')].filter(
+      (b) => !b.hasAttribute('aria-label'),
+    );
   const recordButton = (rowNo: number) =>
     recordButtons().find((b) => b.querySelector('span')?.textContent === `#${rowNo}`)!;
   const editor = () => el().querySelector('app-record-editor')!;
@@ -774,6 +795,131 @@ describe('ReviewPage', () => {
     await settle();
     expect(server.reads.some((u) => u.startsWith('/api/review'))).toBe(true);
     expect(server.reads.some((u) => u.includes('/flags'))).toBe(true);
+  });
+
+  describe('page metadata', () => {
+    const metaForm = () => el().querySelector('app-page-meta-form')!;
+    const metaInput = (name: string) =>
+      metaForm().querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+    const metaSave = () => metaForm().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    beforeEach(() => {
+      const d1 = server.docs['d1'];
+      d1.meta = { 1: { ringer: null, year: null, first_ring_no: null } };
+      d1.flags.push(
+        flag({ id: 30, page: 1, row: 0, column: null, source: 'rule', code: 'meta_missing' }),
+      );
+      d1.flags.sort((a, b) => a.page - b.page || a.row - b.row); // the API orders by (page, row)
+    });
+
+    it('lists missing metadata first on its page and opens the form instead of the record editor', async () => {
+      await start();
+      const first = recordButtons()[0];
+      expect(first.querySelector('[data-meta-record]')).toBeTruthy();
+      expect(first.textContent).toContain(t('meta.title'));
+      expect(el().querySelector('app-record-editor')).toBeNull();
+      expect(metaForm().textContent).toContain(t('meta.missing'));
+    });
+
+    it('saves the metadata and moves on to the next record', async () => {
+      await start();
+      type(metaInput('ringer'), 'L. Jenni');
+      type(metaInput('year'), '1977');
+      metaSave().click();
+      await settle();
+
+      expect(server.writes).toEqual([
+        {
+          method: 'PUT',
+          url: '/api/docs/d1/page/1/meta',
+          body: { ringer: 'L. Jenni', year: 1977, first_ring_no: null },
+        },
+      ]);
+      expect(recordButtons()[0].querySelector('[data-meta-record]')).toBeNull();
+      expect(editorHeading()).toBe(`${t('review.page', { n: 1 })} · ${t('review.row', { n: 2 })}`);
+    });
+
+    it('shows an error and stays on the form when saving fails', async () => {
+      await start();
+      type(metaInput('ringer'), 'A');
+      type(metaInput('year'), '1977');
+      server.failWrites = true;
+      metaSave().click();
+      await settle();
+      expect(metaForm().textContent).toContain(t('meta.saveFailed'));
+    });
+
+    const modal = () =>
+      document.querySelector<HTMLElement>('.cdk-overlay-container app-page-meta-form');
+    const modalInput = (name: string) =>
+      modal()!.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+    function fillModal(ringer: string, year: string) {
+      for (const [name, value] of [
+        ['ringer', ringer],
+        ['year', year],
+      ]) {
+        modalInput(name).value = value;
+        modalInput(name).dispatchEvent(new Event('input'));
+      }
+      fixture.detectChanges();
+      modal()!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    }
+    const statusButton = (root: ParentNode = el()) =>
+      root.querySelector<HTMLButtonElement>('app-page-meta-button button[data-meta-state]')!;
+
+    it('the status button in the records header shows the state and saves in a modal', async () => {
+      await start();
+      const button = statusButton(recordsSection());
+      expect(button.getAttribute('data-meta-state')).toBe('missing');
+      button.click();
+      await settle();
+      expect(modal()).toBeTruthy();
+
+      fillModal('L. Jenni', '1977');
+      await settle();
+
+      expect(server.writes).toEqual([
+        {
+          method: 'PUT',
+          url: '/api/docs/d1/page/1/meta',
+          body: { ringer: 'L. Jenni', year: 1977, first_ring_no: null },
+        },
+      ]);
+      expect(modal()).toBeNull();
+      expect(statusButton(recordsSection()).getAttribute('data-meta-state')).toBe('complete');
+      expect(recordButtons()[0].querySelector('[data-meta-record]')).toBeNull();
+      // the selected meta record is gone: the editor moved on to the next record
+      expect(editorHeading()).toBe(`${t('review.page', { n: 1 })} · ${t('review.row', { n: 2 })}`);
+    });
+
+    it('split view: Save & next is enabled once the metadata is saved in the modal', async () => {
+      await start();
+      el()
+        .querySelector<HTMLButtonElement>(`button[aria-label="${t('review.splitView')}"]`)!
+        .click();
+      await settle();
+      const split = el().querySelector('app-split-review')!;
+      expect(buttonByText(t('review.save'), split)!.disabled).toBe(true);
+
+      statusButton(split).click();
+      await settle();
+      fillModal('L. Jenni', '1977');
+      await settle();
+      expect(buttonByText(t('review.save'), split)!.disabled).toBe(false);
+
+      buttonByText(t('review.save'), split)!.click();
+      fixture.detectChanges();
+      buttonByText(t('review.saveAnyway'), split)!.click();
+      await settle();
+      expect(server.writes).toEqual([
+        {
+          method: 'PUT',
+          url: '/api/docs/d1/page/1/meta',
+          body: { ringer: 'L. Jenni', year: 1977, first_ring_no: null },
+        },
+        { method: 'POST', url: '/api/docs/d1/page/1/resolve', body: { rows: {} } },
+      ]);
+    });
   });
 
   describe('split view', () => {

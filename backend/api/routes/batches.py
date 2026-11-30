@@ -17,7 +17,16 @@ from backend.api.hub import hub
 from backend.api.models import Batch, Doc, pk
 from backend.api.processing import processor
 from backend.api.queries import batch_outs, doc_out, review_stats
-from backend.api.schemas import BatchEvent, BatchOut, BatchUpdate, DocOut, DuplicateFiles, Paginated, ReviewEvent
+from backend.api.schemas import (
+    BatchEvent,
+    BatchOut,
+    BatchUpdate,
+    DocOut,
+    DuplicateFiles,
+    Paginated,
+    ReviewEvent,
+    check_year,
+)
 from backend.api.storage import FileTooLarge, slugify, store
 
 log = logging.getLogger(__name__)
@@ -54,9 +63,20 @@ async def create_batch(
     name: str = Form(..., min_length=1, max_length=120),
     files: list[UploadFile] = File(...),
     processing_mode: ProcessingMode = Form(ProcessingMode.realtime),
+    ringer: str | None = Form(None, max_length=120, description="page metadata default for every page"),
+    year: int | None = Form(None, description="page metadata default for every page"),
+    first_ring_no: str | None = Form(None, max_length=40, description="page metadata default for every page"),
     session: AsyncSession = Depends(get_session),
     user: User = Depends(current_user),
 ):
+    ringer = (ringer or "").strip() or None
+    first_ring_no = (first_ring_no or "").strip() or None
+    if year is not None:
+        try:
+            check_year(year)
+        except ValueError as exc:
+            log.warning("rejected upload %r: %s", name, exc, extra={"year": year})
+            raise HTTPException(422, str(exc)) from None
     filenames = [PurePath(f.filename or "").name for f in files]
     if bad := [n for n in filenames if not n.lower().endswith(".pdf")]:
         log.warning("rejected upload %r: non-PDF files %s", name, bad, extra={"files": bad})
@@ -66,7 +86,15 @@ async def create_batch(
         return JSONResponse(DuplicateFiles(filenames=dupes).model_dump(), status_code=409)
 
     slug = await _unique_slug(session, Batch, f"{date.today():%Y%m%d}-{slugify(name) or 'batch'}")
-    batch = Batch(slug=slug, name=name.strip(), owner=user.name, processing_mode=processing_mode)
+    batch = Batch(
+        slug=slug,
+        name=name.strip(),
+        owner=user.name,
+        processing_mode=processing_mode,
+        ringer=ringer,
+        year=year,
+        first_ring_no=first_ring_no,
+    )
     session.add(batch)
     await session.flush()  # assigns batch.id; rolled back with the rest on failure
 

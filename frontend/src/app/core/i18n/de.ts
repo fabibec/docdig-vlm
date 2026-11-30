@@ -154,6 +154,21 @@ export const de = {
   'flag.weight_out_of_range': 'Gewicht „{value}“ liegt ausserhalb von {min}–{max} g.',
   'flag.wing_out_of_range': 'Flügellänge „{value}“ liegt ausserhalb von {min}–{max} mm.',
   'flag.time_format': 'Zeit „{value}“ hat nicht das Format HH:MM.',
+  'flag.meta_missing': 'Seitenangaben (Beringer, Jahr) fehlen.',
+  'meta.title': 'Seitenangaben',
+  'meta.ringer': 'Beringer',
+  'meta.year': 'Jahr',
+  'meta.firstRingNo': '1. Ringnummer',
+  'meta.optional': 'optional',
+  'meta.save': 'Angaben speichern',
+  'meta.missing': 'Beringer und Jahr fehlen',
+  'meta.complete': 'Angaben vollständig',
+  'meta.yearInvalid': 'Jahr zwischen {min} und {max}',
+  'meta.required': 'Zuerst Beringer und Jahr dieser Seite eintragen.',
+  'meta.edit': 'Seitenangaben bearbeiten',
+  'meta.saveFailed': 'Angaben konnten nicht gespeichert werden.',
+  'upload.defaults': 'Seitenangaben für alle Seiten (optional)',
+  'upload.defaultsHint': 'Leer lassen, um sie in der Prüfung pro Seite einzutragen.',
 } as const;
 
 export type TranslationKey = keyof typeof de;

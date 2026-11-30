@@ -24,7 +24,7 @@ from backend.api.batch_jobs import BatchJobManager
 from backend.api.config import settings
 from backend.api.db import SessionLocal
 from backend.api.enums import ArtifactState, DocStatus, ProcessingMode
-from backend.api.flags import make_flags, row_values
+from backend.api.flags import make_flags, meta_flag, row_values
 from backend.api.hub import hub
 from backend.api.models import Doc, Flag, Page, Row, pk
 from backend.api.queries import doc_events, load_doc
@@ -253,6 +253,9 @@ class Processor:
                     raw_transform=list(g.raw_transform) if g.raw_transform else None,
                     raw_width=g.raw_size[0] if g.raw_size else None,
                     raw_height=g.raw_size[1] if g.raw_size else None,
+                    ringer=doc.batch.ringer,
+                    year=doc.batch.year,
+                    first_ring_no=doc.batch.first_ring_no,
                 )
                 if pr.estimated_cost is not None:
                     page_costs.append(pr.estimated_cost)
@@ -261,7 +264,7 @@ class Processor:
                 for r in pr.table.rows:
                     y0, y1 = g.row_bounds[r.row_number - 1] if 0 < r.row_number <= len(g.row_bounds) else (0, 0)
                     session.add(Row(page_id=pk(page), idx=r.row_number, y0=y0, y1=y1, values=row_values(r)))
-                for f in make_flags(pr):
+                for f in make_flags(pr) + ([] if page.meta_complete else [meta_flag()]):
                     session.add(Flag(doc_id=doc_id, page_num=pr.num, **f))
                     n_flags += 1
 

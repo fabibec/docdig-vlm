@@ -185,6 +185,14 @@ flowchart LR
 - `Row.values` holds the machine output and is never changed. Human edits go to `Row.corrections`. The API always returns the merged values.
 - Resolving is per row: `POST /api/docs/{slug}/page/{num}/rows/{idx}/resolve` stores the changed cells and resolves every open flag of that row. A value equal to the machine value removes the correction, so sending a row's previous values restores it exactly (that is how undo works).
 - `Doc.open_flags` and `Doc.status` (`review` ⇄ `done`) are recomputed by `queries.refresh_doc_flags` after every flag change.
+- **Page metadata:** every page has a ringer, a year and (newer forms only) the first ring number from the box at
+  the bottom right. Ringer and year are required.
+  - The upload can set a ringer, year and first ring number for the whole batch (`Batch.ringer` / `year` /
+    `first_ring_no`). They are copied into every page when it is persisted; ringer + year count as confirmed.
+  - A page without a ringer or year gets one `meta_missing` rule flag (row `0`, no column). So the doc stays in
+    `review` until a reviewer enters them with `PUT /docs/{slug}/page/{num}/meta`, which resolves that flag.
+  - Row and page resolves never resolve it. `POST …/page/{num}/resolve` returns `409` while the page has no ringer or year.
+  - Year: 1900 to the current year. Ringer: 1–120 chars, first ring number: up to 40 chars (blank = none).
 - `processed` artifacts are rendered from the DB, so the markdown includes corrections.
 - **Batch deletion is soft:** `DELETE /batches/{slug}` sets `Batch.deleted_at` and cancels in-flight OpenAI batch jobs. Deleted batches disappear from every listing, the review queue and the doc routes (404), but their files stay on disk and the DB rows remain.
 - **Renaming:** a batch rename only changes `Batch.name` (the slug stays). A doc rename changes `Doc.filename` and renames the input PDF on disk; `.pdf` is appended if missing and the name must be unique within the batch (409). Docs that are `queued` or `processing` can't be renamed (409), because the worker reads the input file.
@@ -200,10 +208,10 @@ flowchart LR
 | Source | Created from | Fields |
 |---|---|---|
 | `llm` | every `Uncertainty` with a row number. The printed header (e.g. "Espèce") is mapped to a column key in `flags.HEADER_KEYS`. | `message` = reason, `suggestion` = best guess, `confidence`, `params.value` = value read |
-| `rule` | non-empty cells: `not_a_number`, `weight_out_of_range` (2–2000 g), `wing_out_of_range` (20–700 mm), `time_format` (H:MM) | `code` + `params` for the frontend translations, English `message` fallback |
+| `rule` | non-empty cells: `not_a_number`, `weight_out_of_range` (2–2000 g), `wing_out_of_range` (20–700 mm), `time_format` (H:MM). Pages: `meta_missing` (row `0`, see *Page metadata*) | `code` + `params` for the frontend translations, English `message` fallback |
 | `user` | a reviewer note via `POST /docs/{slug}/flags`, on any processed row, optionally tied to one column | `message` = comment, `severity` (default `warning`) |
 
-All three are resolved the same way (per row). Differences:
+All three are resolved the same way (per row), except `meta_missing` (only by setting the page metadata). Differences:
 - **Delete:** only `user` flags can be deleted (`DELETE`; anything else returns `409`).
 - **Undo:** any resolved flag can be reopened (`POST /docs/{slug}/flags/reopen`).
 - **Done docs:** adding a note to a `done` doc moves it back to `review`.
@@ -215,7 +223,7 @@ All routes are under `/api`. OpenAPI is at `/docs` and `/openapi.json`. The WS e
 
 | Method | Path | Response |
 |---|---|---|
-| POST | `/batches` (multipart `name`, `files[]`, PDF only, `processing_mode` = `realtime`) | `BatchOut` · 409 `DuplicateFiles` · 413 · 422 |
+| POST | `/batches` (multipart `name`, `files[]`, PDF only, `processing_mode` = `realtime`, optional `ringer`, `year`, `first_ring_no`) | `BatchOut` · 409 `DuplicateFiles` · 413 · 422 |
 | GET | `/batches?page&size` | `Paginated[BatchOut]` |
 | GET | `/batches/{slug}` · `/batches/{slug}/docs?page&size` | `BatchOut` · `Paginated[DocOut]` |
 | PATCH | `/batches/{slug}` (body `BatchUpdate`) | `BatchOut` |
@@ -225,7 +233,8 @@ All routes are under `/api`. OpenAPI is at `/docs` and `/openapi.json`. The WS e
 | GET | `/docs/{slug}/file` | the uploaded PDF (`inline`) |
 | GET | `/docs/{slug}/page/{num}/rows` | `PageRows` · 404 if the page is not processed · may backfill `raw` (see above) |
 | POST | `/docs/{slug}/page/{num}/rows/{idx}/resolve` (body `RowUpdate`) | `ResolveOut` |
-| POST | `/docs/{slug}/page/{num}/resolve` (body `PageUpdate`) | `ResolveOut` |
+| POST | `/docs/{slug}/page/{num}/resolve` (body `PageUpdate`) | `ResolveOut` · 409 page has no ringer/year |
+| PUT | `/docs/{slug}/page/{num}/meta` (body `PageMetaUpdate`) | `ResolveOut` (the resolved `meta_missing` flag) · 404 · 409 doc not processed · 422 |
 | POST | `/docs/{slug}/flags` (body `FlagCreate`) | 201 `FlagChangeOut` · 404 unknown row · 409 doc not processed |
 | DELETE | `/docs/{slug}/flags/{id}` | `FlagChangeOut` · 409 if not a `user` flag |
 | POST | `/docs/{slug}/flags/reopen` (body `FlagIds`) | `FlagChangeOut` · 404 if an id is unknown |
@@ -263,7 +272,8 @@ Responses:
 | `PageInfo` | `num`, `open_flags`, `page_confidence?` |
 | `DocDetail` | `DocOut` + `batch_name`, `pages: PageInfo[]`, `artifact_url` (template with `{state}`, `{num}`) |
 | `RowOut` | `idx` (1-based), `y0`, `y1` (px in the cropped image), `values: {ColumnKey: str}` (effective), `corrected: ColumnKey[]` |
-| `PageRows` | `num`, `width`, `height` (cropped image), `columns: ColumnKey[]`, `column_x: {ColumnKey: [x0, x1]}`, `rows: RowOut[]`, `raw: RawFrame?` |
+| `PageRows` | `num`, `width`, `height` (cropped image), `columns: ColumnKey[]`, `column_x: {ColumnKey: [x0, x1]}`, `rows: RowOut[]`, `raw: RawFrame?`, `meta: PageMeta` |
+| `PageMeta` | `ringer?`, `year?`, `first_ring_no?` |
 | `RawFrame` | `width`, `height` (original image), `transform: [a, b, c, d, e, f]` (cropped → original pixels, SVG matrix) |
 | `FlagOut` | `id`, `page`, `row`, `column?`, `source`, `severity`, `code?`, `params: {str: str\|float}`, `message`, `suggestion?`, `confidence?`, `resolved` |
 | `ResolveOut` | `doc: DocOut`, `resolved_flag_ids: int[]` |
@@ -277,7 +287,8 @@ Requests:
 
 | Schema | Fields |
 |---|---|
-| upload (multipart) | `name: str`, `files: File[]` (PDF), `processing_mode: ProcessingMode` (default `realtime`; unknown values 422) |
+| upload (multipart) | `name: str`, `files: File[]` (PDF), `processing_mode: ProcessingMode` (default `realtime`; unknown values 422), `ringer?` (≤ 120 chars, blank = none), `year?` (1900–current year), `first_ring_no?` (≤ 40 chars, blank = none) |
+| `PageMetaUpdate` | `ringer` (1–120 chars, trimmed), `year` (1900–current year), `first_ring_no?` (≤ 40 chars, blank = none) |
 | `RowUpdate` | `values: {ColumnKey: str}`, changed cells only; `{}` = accept the machine values |
 | `FlagCreate` | `page`, `row`, `column?` (null = whole row), `message` (1–2000 chars), `severity` = `warning` |
 | `FlagIds` | `ids: int[]` (at least 1) |
@@ -302,6 +313,9 @@ SQLite (WAL) at `WEB_DB_PATH`. The schema is managed with **Alembic** (`backend/
   `cost_per_page`, `page.estimated_cost`) are created if missing.
 - `0002` adds `batch.processing_mode` (existing batches: `realtime`) and `openai_batch_jobs`.
 - `0003` adds `page.raw_transform`, `raw_width`, `raw_height` (existing pages: `NULL`, filled in on first read).
+- `0004` adds `batch.ringer`, `year` (upload defaults) and `page.ringer`, `year`, `first_ring_no`. Every page of a doc in `review`
+  gets a `meta_missing` flag; `done` docs stay as they are.
+- `0005` adds `batch.first_ring_no` (upload default for the first ring number).
 - **Changing the schema:** edit `models.py`, then generate a revision and review it (SQLite: `batch_alter_table`):
   ```bash
   uv run alembic -c backend/api/migrations/alembic.ini revision --autogenerate -m "add x"
@@ -314,9 +328,9 @@ Paths are stored relative to the artifact root.
 
 | Table | Columns |
 |---|---|
-| `Batch` | `id`, `slug` (unique), `name`, `owner?`, `created_at`, `deleted_at?` (soft delete), `processing_mode` |
+| `Batch` | `id`, `slug` (unique), `name`, `owner?`, `created_at`, `deleted_at?` (soft delete), `processing_mode`, `ringer?`, `year?`, `first_ring_no?` (upload defaults for the page metadata) |
 | `Doc` | `id`, `slug` (unique), `batch_id`, `filename` (unique per batch), `status`, `num_pages?`, `open_flags` (denormalised), `error?`, `total_cost?`, `created_at`, `updated_at` |
-| `Page` | `id`, `doc_id`, `num` (unique per doc), `width`, `height`, `col_bounds: int[]` (JSON), `page_confidence?`, `estimated_cost?`, `raw_transform?: float[6]` (JSON), `raw_width?`, `raw_height?` |
+| `Page` | `id`, `doc_id`, `num` (unique per doc), `width`, `height`, `col_bounds: int[]` (JSON), `page_confidence?`, `estimated_cost?`, `raw_transform?: float[6]` (JSON), `raw_width?`, `raw_height?`, `ringer?`, `year?`, `first_ring_no?` |
 | `Row` | `id`, `page_id`, `idx` (unique per page), `y0`, `y1`, `values` (JSON, machine), `corrections` (JSON, human) |
 | `Flag` | `id`, `doc_id`, `page_num`, `row_idx`, `column?`, `source`, `severity`, `code?`, `params` (JSON), `message`, `suggestion?`, `confidence?`, `resolved` |
 | `openai_batch_jobs` | `openai_batch_id` (PK), `batch_id`, `input_file_id`, `output_file_id?`, `error_file_id?`, `status`, `total_requests`, `completed_requests`, `failed_requests`, `custom_ids` (JSON, the pages in this job), `page_errors` (JSON, `custom_id` → reason), `error?`, `collected_at?` (results persisted), `created_at`, `updated_at` |

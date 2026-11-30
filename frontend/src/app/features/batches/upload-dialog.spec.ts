@@ -341,6 +341,68 @@ describe('UploadDialog', () => {
       expect(created).toHaveBeenCalledOnce();
     });
 
+    it('sends no page metadata when the fields are empty', () => {
+      sendButton().click();
+      fixture.detectChanges();
+      const req = httpMock.expectOne('/api/batches');
+      const form = req.request.body as FormData;
+      expect(form.has('ringer')).toBe(false);
+      expect(form.has('year')).toBe(false);
+      expect(form.has('first_ring_no')).toBe(false);
+      req.flush({});
+    });
+
+    it('sends the trimmed ringer and year as defaults for every page', () => {
+      const set = (sel: string, value: string) => {
+        const input = q<HTMLInputElement>(sel)!;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+      };
+      set('#batch-ringer', '  L. Jenni ');
+      set('#batch-year', '1977');
+      set('#batch-ring-no', ' A 535501 ');
+      sendButton().click();
+      fixture.detectChanges();
+      const req = httpMock.expectOne('/api/batches');
+      const form = req.request.body as FormData;
+      expect(form.get('ringer')).toBe('L. Jenni');
+      expect(form.get('year')).toBe('1977');
+      expect(form.get('first_ring_no')).toBe('A 535501');
+      req.flush({});
+    });
+
+    it('keeps the page details collapsed and summarises them on the header', () => {
+      const details = q<HTMLDetailsElement>('details')!;
+      expect(details.open).toBe(false);
+      const ringer = q<HTMLInputElement>('#batch-ringer')!;
+      ringer.value = 'L. Jenni';
+      ringer.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(q('summary')!.textContent).toContain('L. Jenni');
+    });
+
+    it('scrolls the dialog body instead of growing past the viewport', () => {
+      const body = q('#batch-name')!.closest('.overflow-y-auto')!;
+      expect(body.className).toContain('max-h-[calc(100dvh-10rem)]');
+      expect(body.contains(q('ul'))).toBe(true);
+      expect(body.contains(q('z-dialog-footer'))).toBe(false);
+    });
+
+    it('blocks the upload while the year is invalid', () => {
+      const year = q<HTMLInputElement>('#batch-year')!;
+      for (const bad of ['1899', String(new Date().getFullYear() + 1), '19a7']) {
+        year.value = bad;
+        year.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        expect(sendButton().disabled).toBe(true);
+        expect(q('[role="alert"]')!.textContent).toContain(
+          t('meta.yearInvalid', { min: 1900, max: new Date().getFullYear() }),
+        );
+      }
+      httpMock.expectNone('/api/batches');
+    });
+
     it('falls back to "Batch" for an empty name', () => {
       const nameInput = q<HTMLInputElement>('#batch-name')!;
       nameInput.value = ' ';

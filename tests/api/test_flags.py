@@ -105,6 +105,13 @@ def test_uncertainty_without_row_is_skipped():
     assert make_flags(_page(uncertainties=[u])) == []
 
 
+@pytest.mark.parametrize("row", [0, -1])
+def test_uncertainty_outside_the_data_rows_is_skipped(row):
+    """Row 0 is the page metadata pseudo row (META_ROW); an LLM flag must never land there."""
+    u = Uncertainty(row_number=row, column="Espèce", value_read="?", reason="header", confidence=0.1)
+    assert make_flags(_page(uncertainties=[u])) == []
+
+
 def test_llm_and_rule_flags_are_combined():
     u = Uncertainty(row_number=1, column="Poids", value_read="x", reason="smudged", confidence=0.2)
     flags = make_flags(_page([_row(weight_g="x")], [u]))

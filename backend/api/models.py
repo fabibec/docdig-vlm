@@ -24,6 +24,10 @@ class Batch(SQLModel, table=True):
     processing_mode: ProcessingMode = Field(
         default=ProcessingMode.realtime, sa_column_kwargs={"server_default": ProcessingMode.realtime.value}
     )
+    # page metadata entered on upload; copied into every page of the batch when it is persisted
+    ringer: str | None = None
+    year: int | None = None
+    first_ring_no: str | None = None
 
     docs: list["Doc"] = Relationship(back_populates="batch")
 
@@ -67,6 +71,14 @@ class Page(SQLModel, table=True):
     raw_transform: list[float] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     raw_width: int | None = None
     raw_height: int | None = None
+    # page metadata (set from the batch defaults or by the reviewer); ringer + year are required to finish a page
+    ringer: str | None = None
+    year: int | None = None
+    first_ring_no: str | None = None  # newer forms only: "1. Ringnummer" box, bottom right
+
+    @property
+    def meta_complete(self) -> bool:
+        return bool(self.ringer) and self.year is not None
 
 
 class Row(SQLModel, table=True):

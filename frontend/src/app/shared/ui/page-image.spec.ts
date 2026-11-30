@@ -19,6 +19,7 @@ function rows(raw: PageRows['raw'] = null): PageRows {
     columns: COLUMNS,
     column_x,
     raw,
+    meta: { ringer: 'Test Ringer', year: 1990, first_ring_no: null },
     rows: [1, 2, 3].map((idx) => ({
       idx,
       y0: (idx - 1) * 10,
