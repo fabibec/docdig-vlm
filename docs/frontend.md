@@ -230,7 +230,11 @@ column covers its whole row. The selected row gets a blue frame on the images.
 - `de.ts` is the source dictionary and defines `TranslationKey`. `fr.ts` and `en.ts` are typed `Dictionary`, so a missing key is a compile error.
 - Use `{{ 'key' | t }}` or `{{ 'key' | t: { n: 3 } }}`. Placeholders are `{name}`. The pipe is impure so it follows language changes. Dynamic keys (`'col.' + c`) are accepted as plain strings.
 - Singular/plural uses separate keys (`batches.fileOne` / `batches.files`, …).
-- The language is stored in `localStorage` (`docdig.lang`) and defaults to the browser language, falling back to `de`.
+- Languages in the selector: EN, DE, FR (`LANGS`).
+- The default is the system language: the first entry of `navigator.languages` (the user's preferred languages, in
+  order) that we support, falling back to English.
+- A language picked in the top bar is stored in `localStorage` (`docdig.lang`) and wins from then on. Picking the
+  system language again removes the entry, so the app follows the system language again.
 
 ## Theme
 

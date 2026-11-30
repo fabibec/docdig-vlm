@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { de } from './de';
 import { en } from './en';
 import { fr } from './fr';
-import { I18n, TPipe } from './i18n';
+import { I18n, LANGS, systemLang, TPipe } from './i18n';
 
 @Component({
   selector: 'app-t-host',
@@ -27,41 +27,67 @@ describe('I18n', () => {
     vi.restoreAllMocks();
   });
 
+  /** The browser's preferred languages (navigator.languages, navigator.language = the first one). */
+  function system(...langs: string[]) {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(langs);
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue(langs[0] ?? '');
+  }
+
+  it('lists the languages as EN, DE, FR', () => {
+    expect(LANGS).toEqual(['en', 'de', 'fr']);
+  });
+
   describe('initial language', () => {
     it('uses the stored language', () => {
+      system('de-CH');
       localStorage.setItem('docdig.lang', 'fr');
       expect(create().lang()).toBe('fr');
     });
 
     it('ignores an unknown stored language', () => {
       localStorage.setItem('docdig.lang', 'xx');
-      vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-GB');
-      expect(create().lang()).toBe('en');
-    });
-
-    it('defaults to the browser language', () => {
-      vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-CH');
-      expect(create().lang()).toBe('fr');
-    });
-
-    it('falls back to de for unsupported browser languages', () => {
-      vi.spyOn(navigator, 'language', 'get').mockReturnValue('it-IT');
+      system('de-CH');
       expect(create().lang()).toBe('de');
+    });
+
+    it.each([
+      [['fr-CH'], 'fr'],
+      [['de-CH', 'en'], 'de'],
+      [['EN-us'], 'en'],
+      [['it-CH', 'rm', 'fr-CH', 'de'], 'fr'], // first supported one in the order of preference
+    ])('uses the system language %j -> %s', (langs, expected) => {
+      system(...langs);
+      expect(create().lang()).toBe(expected);
+    });
+
+    it.each([[['it-IT', 'es']], [[]]])('falls back to English for %j', (langs) => {
+      system(...langs);
+      expect(systemLang()).toBe('en');
+      expect(create().lang()).toBe('en');
     });
   });
 
   describe('persistence', () => {
-    it('stores the language in localStorage (docdig.lang) and sets <html lang>', () => {
+    it('stores a choice that differs from the system language and sets <html lang>', () => {
+      system('de-CH');
       const i18n = create();
+      TestBed.tick();
+      expect(localStorage.getItem('docdig.lang')).toBeNull(); // detected, not chosen
+      expect(document.documentElement.lang).toBe('de');
+
       i18n.lang.set('fr');
       TestBed.tick();
       expect(localStorage.getItem('docdig.lang')).toBe('fr');
       expect(document.documentElement.lang).toBe('fr');
+    });
 
-      i18n.lang.set('en');
+    it('forgets the choice when the user picks the system language again', () => {
+      system('de-CH');
+      localStorage.setItem('docdig.lang', 'en');
+      const i18n = create();
+      i18n.lang.set('de');
       TestBed.tick();
-      expect(localStorage.getItem('docdig.lang')).toBe('en');
-      expect(document.documentElement.lang).toBe('en');
+      expect(localStorage.getItem('docdig.lang')).toBeNull();
     });
   });
 

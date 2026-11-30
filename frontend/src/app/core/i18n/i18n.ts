@@ -12,18 +12,32 @@ import { type Dictionary, de, type TranslationKey } from './de';
 import { en } from './en';
 import { fr } from './fr';
 
-export type Lang = 'de' | 'fr' | 'en';
-export const LANGS: Lang[] = ['de', 'fr', 'en'];
+export type Lang = 'en' | 'de' | 'fr';
+/** Order of the language selector. */
+export const LANGS: Lang[] = ['en', 'de', 'fr'];
+const FALLBACK: Lang = 'en';
 const DICTS: Record<Lang, Dictionary> = { de, fr, en };
 const STORAGE_KEY = 'docdig.lang';
 
 type Params = Record<string, string | number>;
 
+/**
+ * The first of the user's preferred system/browser languages that we support (`navigator.languages` is ordered by
+ * preference, e.g. ["it-CH", "de-CH", "en"] -> de). English if none matches.
+ */
+export function systemLang(): Lang {
+  const prefs = navigator.languages?.length ? navigator.languages : [navigator.language];
+  for (const tag of prefs) {
+    const lang = tag?.slice(0, 2).toLowerCase() as Lang;
+    if (LANGS.includes(lang)) return lang;
+  }
+  return FALLBACK;
+}
+
+/** A language picked in the top bar wins; otherwise follow the system language. */
 function initialLang(): Lang {
   const stored = localStorage.getItem(STORAGE_KEY) as Lang | null;
-  if (stored && LANGS.includes(stored)) return stored;
-  const nav = navigator.language.slice(0, 2) as Lang;
-  return LANGS.includes(nav) ? nav : 'de';
+  return stored && LANGS.includes(stored) ? stored : systemLang();
 }
 
 @Injectable({ providedIn: 'root' })
@@ -35,8 +49,12 @@ export class I18n {
 
   constructor() {
     effect(() => {
-      localStorage.setItem(STORAGE_KEY, this.lang());
-      document.documentElement.lang = this.lang();
+      const lang = this.lang();
+      // Only a choice that differs from the system language is stored, so the app keeps following the system
+      // language (e.g. after it changes) until the user overrides it.
+      if (lang === systemLang()) localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, lang);
+      document.documentElement.lang = lang;
     });
   }
 
